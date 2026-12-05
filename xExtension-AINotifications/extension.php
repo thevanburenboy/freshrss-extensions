@@ -23,7 +23,18 @@ final class AINotificationsExtension extends Minz_Extension {
 	private const DEFAULT_NTFY_SERVER_URL = 'https://ntfy.sh';
 	private const DEFAULT_NTFY_TITLE_TEMPLATE = '{source} - {title}';
 	private const DEFAULT_NTFY_TEMPLATE = "{content}";
+	private const DEFAULT_TREND_TIERS = [
+		1 => ['min_publishers' => 2, 'min_percent' => 5, 'boost' => 1],
+		2 => ['min_publishers' => 3, 'min_percent' => 10, 'boost' => 2],
+		3 => ['min_publishers' => 4, 'min_percent' => 15, 'boost' => 3],
+		4 => ['min_publishers' => 5, 'min_percent' => 25, 'boost' => 4],
+	];
 
+	private const TREND_TIER_FIELD_BOUNDS = [
+		'min_publishers' => [1, 1000],
+		'min_percent' => [0, 100],
+		'boost' => [0, 10],
+	];
 	private const DB_SCHEMA_VERSION = 10;
 
 	/** @var array<string,mixed>|null */
@@ -199,6 +210,18 @@ final class AINotificationsExtension extends Minz_Extension {
 			$ignoreAutoRead = Minz_Request::paramBoolean('ignore_auto_read');
 			$suppressDuplicateNotifications = Minz_Request::paramBoolean('suppress_duplicate_notifications');
 			$trendBoostEnabled = Minz_Request::paramBoolean('trend_boost_enabled');
+			$trendTierSettings = [];
+			foreach (self::DEFAULT_TREND_TIERS as $tier => $defaults) {
+				foreach (self::TREND_TIER_FIELD_BOUNDS as $field => [$minimum, $maximum]) {
+					$setting = 'trend_tier_' . $tier . '_' . $field;
+					$submittedValue = Minz_Request::paramIntNull($setting);
+					$currentValue = $this->getSettingInt($setting) ?? $defaults[$field];
+					$trendTierSettings[$setting] = max(
+						$minimum,
+						min($maximum, $submittedValue ?? $currentValue)
+					);
+				}
+			}
 			$repetitionFilterEnabled = Minz_Request::paramBoolean('repetition_filter_enabled');
 			$articleHistoryLimit = max(1, min(50, Minz_Request::paramInt('article_history_limit')));
 			$storyLookbackHours = max(1, min(48, Minz_Request::paramInt('story_lookback_hours')));
@@ -329,6 +352,8 @@ final class AINotificationsExtension extends Minz_Extension {
 				'primary_cooldown_until' => 0,
 				'queue_pause_until' => 0,
 			];
+
+			$settings = array_merge($settings, $trendTierSettings);
 
 			if (is_array($selection)) {
 				$settings['feed_selection'] = json_encode(
@@ -534,6 +559,18 @@ final class AINotificationsExtension extends Minz_Extension {
 			'ignore_auto_read' => true,
 			'suppress_duplicate_notifications' => true,
 			'trend_boost_enabled' => true,
+			'trend_tier_1_min_publishers' => self::DEFAULT_TREND_TIERS[1]['min_publishers'],
+			'trend_tier_1_min_percent' => self::DEFAULT_TREND_TIERS[1]['min_percent'],
+			'trend_tier_1_boost' => self::DEFAULT_TREND_TIERS[1]['boost'],
+			'trend_tier_2_min_publishers' => self::DEFAULT_TREND_TIERS[2]['min_publishers'],
+			'trend_tier_2_min_percent' => self::DEFAULT_TREND_TIERS[2]['min_percent'],
+			'trend_tier_2_boost' => self::DEFAULT_TREND_TIERS[2]['boost'],
+			'trend_tier_3_min_publishers' => self::DEFAULT_TREND_TIERS[3]['min_publishers'],
+			'trend_tier_3_min_percent' => self::DEFAULT_TREND_TIERS[3]['min_percent'],
+			'trend_tier_3_boost' => self::DEFAULT_TREND_TIERS[3]['boost'],
+			'trend_tier_4_min_publishers' => self::DEFAULT_TREND_TIERS[4]['min_publishers'],
+			'trend_tier_4_min_percent' => self::DEFAULT_TREND_TIERS[4]['min_percent'],
+			'trend_tier_4_boost' => self::DEFAULT_TREND_TIERS[4]['boost'],
 			'repetition_filter_enabled' => true,
 			'article_history_limit' => 10,
 			'story_lookback_hours' => 4,
@@ -717,24 +754,49 @@ final class AINotificationsExtension extends Minz_Extension {
 			return 0;
 		}
 
-		$tiers = [
-			1 => [2, 0.05],
-			2 => [3, 0.10],
-			3 => [4, 0.15],
-			4 => [5, 0.25],
-		];
+		$tiers = [];
+		foreach (self::DEFAULT_TREND_TIERS as $tier => $defaults) {
+			$tiers[] = [
+				'min_publishers' => max(
+					1,
+					min(
+						1000,
+						$this->getSettingInt('trend_tier_' . $tier . '_min_publishers')
+							?? $defaults['min_publishers']
+					)
+				),
+				'min_percent' => max(
+					0,
+					min(
+						100,
+						$this->getSettingInt('trend_tier_' . $tier . '_min_percent')
+							?? $defaults['min_percent']
+					)
+				),
+				'boost' => max(
+					0,
+					min(
+						10,
+						$this->getSettingInt('trend_tier_' . $tier . '_boost')
+							?? $defaults['boost']
+					)
+				),
+			];
+		}
 
 		$bonus = 0;
-		foreach ($tiers as $points => [$floor, $percentage]) {
-			$requiredSources = max($floor, (int)ceil($publisherPoolSize * $percentage));
+		foreach ($tiers as $tier) {
+			$requiredSources = max(
+				$tier['min_publishers'],
+				(int)ceil($publisherPoolSize * $tier['min_percent'] / 100)
+			);
 			if ($sourceCount >= $requiredSources) {
-				$bonus = $points;
+				$bonus = $tier['boost'];
 			}
 		}
 
 		return $bonus;
 	}
-
 	private function isArticleRecentEnough(FreshRSS_Entry $entry): bool {
 		$maxAgeHours = max(
 			1,

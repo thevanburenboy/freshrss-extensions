@@ -335,6 +335,51 @@ $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()))
 		</div>
 
 		<div class="form-group">
+			<span class="group-name">Trending boost tiers</span>
+			<div class="group-controls">
+				<div style="overflow-x:auto;">
+					<table style="border-collapse:collapse; width:100%;">
+						<thead>
+							<tr>
+								<th scope="col">Tier</th>
+								<th scope="col">Min publishers</th>
+								<th scope="col">Min pool %</th>
+								<th scope="col">Boost points</th>
+							</tr>
+						</thead>
+						<tbody>
+							<tr>
+								<th scope="row">Tier 1</th>
+								<td><input type="number" name="trend_tier_1_min_publishers" id="trend_tier_1_min_publishers" min="1" max="1000" value="<?= $this->getSettingInt('trend_tier_1_min_publishers') ?? 2 ?>" aria-label="Tier 1 minimum publishers" style="width:5em;" /></td>
+								<td><input type="number" name="trend_tier_1_min_percent" id="trend_tier_1_min_percent" min="0" max="100" value="<?= $this->getSettingInt('trend_tier_1_min_percent') ?? 5 ?>" aria-label="Tier 1 minimum pool percent" style="width:5em;" /></td>
+								<td><input type="number" name="trend_tier_1_boost" id="trend_tier_1_boost" min="0" max="10" value="<?= $this->getSettingInt('trend_tier_1_boost') ?? 1 ?>" aria-label="Tier 1 boost points" style="width:5em;" /></td>
+							</tr>
+							<tr>
+								<th scope="row">Tier 2</th>
+								<td><input type="number" name="trend_tier_2_min_publishers" id="trend_tier_2_min_publishers" min="1" max="1000" value="<?= $this->getSettingInt('trend_tier_2_min_publishers') ?? 3 ?>" aria-label="Tier 2 minimum publishers" style="width:5em;" /></td>
+								<td><input type="number" name="trend_tier_2_min_percent" id="trend_tier_2_min_percent" min="0" max="100" value="<?= $this->getSettingInt('trend_tier_2_min_percent') ?? 10 ?>" aria-label="Tier 2 minimum pool percent" style="width:5em;" /></td>
+								<td><input type="number" name="trend_tier_2_boost" id="trend_tier_2_boost" min="0" max="10" value="<?= $this->getSettingInt('trend_tier_2_boost') ?? 2 ?>" aria-label="Tier 2 boost points" style="width:5em;" /></td>
+							</tr>
+							<tr>
+								<th scope="row">Tier 3</th>
+								<td><input type="number" name="trend_tier_3_min_publishers" id="trend_tier_3_min_publishers" min="1" max="1000" value="<?= $this->getSettingInt('trend_tier_3_min_publishers') ?? 4 ?>" aria-label="Tier 3 minimum publishers" style="width:5em;" /></td>
+								<td><input type="number" name="trend_tier_3_min_percent" id="trend_tier_3_min_percent" min="0" max="100" value="<?= $this->getSettingInt('trend_tier_3_min_percent') ?? 15 ?>" aria-label="Tier 3 minimum pool percent" style="width:5em;" /></td>
+								<td><input type="number" name="trend_tier_3_boost" id="trend_tier_3_boost" min="0" max="10" value="<?= $this->getSettingInt('trend_tier_3_boost') ?? 3 ?>" aria-label="Tier 3 boost points" style="width:5em;" /></td>
+							</tr>
+							<tr>
+								<th scope="row">Tier 4</th>
+								<td><input type="number" name="trend_tier_4_min_publishers" id="trend_tier_4_min_publishers" min="1" max="1000" value="<?= $this->getSettingInt('trend_tier_4_min_publishers') ?? 5 ?>" aria-label="Tier 4 minimum publishers" style="width:5em;" /></td>
+								<td><input type="number" name="trend_tier_4_min_percent" id="trend_tier_4_min_percent" min="0" max="100" value="<?= $this->getSettingInt('trend_tier_4_min_percent') ?? 25 ?>" aria-label="Tier 4 minimum pool percent" style="width:5em;" /></td>
+								<td><input type="number" name="trend_tier_4_boost" id="trend_tier_4_boost" min="0" max="10" value="<?= $this->getSettingInt('trend_tier_4_boost') ?? 4 ?>" aria-label="Tier 4 boost points" style="width:5em;" /></td>
+							</tr>
+						</tbody>
+					</table>
+				</div>
+				<p class="help">A tier requires the larger of its minimum publisher count or its percentage of eligible publishers, rounded up. The highest tier reached supplies its configured bonus. Boosts are capped by the score maximum of 10.</p>
+			</div>
+		</div>
+
+		<div class="form-group">
 			<label class="group-name" for="repetition_filter_enabled">Enable story repetition filter</label>
 			<div class="group-controls">
 				<input type="checkbox" name="repetition_filter_enabled" id="repetition_filter_enabled" value="1"
