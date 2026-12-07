@@ -628,14 +628,13 @@ PROMPT;
 		$actualKeys = is_array($decoded)
 			? array_diff(array_keys($decoded), ['coverage_reason'])
 			: [];
-		sort($expectedKeys);
-		sort($actualKeys);
+		$missingKeys = array_values(array_diff($expectedKeys, $actualKeys));
 
 		$validationError = match (true) {
 			trim($text) === '' => 'empty_assistant_text',
 			str_starts_with(ltrim($text), '```') => 'markdown_fence',
 			json_last_error() !== JSON_ERROR_NONE => 'invalid_classification_json',
-			$actualKeys !== $expectedKeys => 'wrong_classification_fields',
+			$missingKeys !== [] => 'wrong_classification_fields',
 			!is_int($decoded['score'] ?? null) => 'score_not_integer',
 			$decoded['score'] < 0 || $decoded['score'] > 10 => 'score_out_of_range',
 			!is_array($decoded['topics'] ?? null) ||
@@ -662,7 +661,7 @@ PROMPT;
 		if ($validationError !== null) {
 			$details = ['json_error' => json_last_error_msg()];
 			if ($validationError === 'wrong_classification_fields') {
-				$details['missing_fields'] = array_values(array_diff($expectedKeys, $actualKeys));
+				$details['missing_fields'] = $missingKeys;
 				$details['unexpected_field_count'] = count(array_diff($actualKeys, $expectedKeys));
 			}
 			$logInvalidResponse($validationError, $details);
