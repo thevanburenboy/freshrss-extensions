@@ -9,26 +9,26 @@ final class AINotificationsWebhook {
 	/**
 	 * @param array{score:int,topics:list<string>,reason:string,interest_matches:list<string>,provider:string,model:string} $classification
 	 */
-	public function send(FreshRSS_Entry $entry, array $classification, int $threshold, bool $isUpdate = false): void {
+	public function send(FreshRSS_Entry $entry, array $classification, int $threshold, bool $isUpdate = false): bool {
 		try {
-			$this->sendConfigured($entry, $classification, $threshold, $isUpdate);
+			return $this->sendConfigured($entry, $classification, $threshold, $isUpdate);
 		} catch (Throwable) {
-			// Delivery errors must not requeue classification or cause duplicate AI work.
 			Minz_Log::warning('AI Notifications webhook request failed unexpectedly.');
+			return false;
 		}
 	}
 
 	/**
 	 * @param array{score:int,topics:list<string>,reason:string,interest_matches:list<string>,provider:string,model:string} $classification
 	 */
-	private function sendConfigured(FreshRSS_Entry $entry, array $classification, int $threshold, bool $isUpdate): void {
+	private function sendConfigured(FreshRSS_Entry $entry, array $classification, int $threshold, bool $isUpdate): bool {
 		if (!($this->extension->getSettingBool('webhook_enabled') ?? false)) {
-			return;
+			return  false;
 		}
 
 		$url = trim($this->extension->getSettingString('webhook_url') ?? '');
 		if ($url === '') {
-			return;
+			return false;
 		}
 
 		// Keep FreshRSS's familiar GReader-style article fields at the JSON root.
@@ -86,9 +86,11 @@ final class AINotificationsWebhook {
 		);
 
 		$status = is_numeric($response['status'] ?? null) ? (int)$response['status'] : 0;
-		if (($response['fail'] ?? true) || $status < 200 || $status >= 300) {
+		$delivered = !($response['fail'] ?? true) && $status >= 200 && $status < 300;
+		if (!$delivered) {
 			Minz_Log::warning('AI Notifications webhook request failed (HTTP ' . $status . ').');
 		}
+		return $delivered;
 	}
 
 	/** @return list<string> */

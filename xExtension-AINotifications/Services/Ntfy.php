@@ -11,12 +11,12 @@ final class AINotificationsNtfy {
 
 	public function __construct(private readonly AINotificationsExtension $extension) {}
 
-	public function send(FreshRSS_Entry $entry): void {
+	public function send(FreshRSS_Entry $entry): bool {
 		try {
-			$this->sendConfigured($entry);
+			return $this->sendConfigured($entry);
 		} catch (Throwable $e) {
-			// Delivery errors must not requeue classification or cause duplicate AI work.
 			Minz_Log::warning('AI Notifications ntfy request failed unexpectedly.');
+			return false;
 		}
 	}
 
@@ -74,14 +74,14 @@ final class AINotificationsNtfy {
 		);
 	}
 
-	private function sendConfigured(FreshRSS_Entry $entry): void {
+	private function sendConfigured(FreshRSS_Entry $entry): bool {
 		if (!($this->extension->getSettingBool('ntfy_enabled') ?? false)) {
-			return;
+			return false;
 		}
 
 		$topic = trim($this->extension->getSettingString('ntfy_topic') ?? '');
 		if ($topic === '') {
-			return;
+			return false;
 		}
 
 		$serverUrl = rtrim(
@@ -91,7 +91,7 @@ final class AINotificationsNtfy {
 		$template = $this->extension->getSettingString('ntfy_template') ?? self::DEFAULT_TEMPLATE;
 		$message = $this->renderTemplate($template, $entry);
 		if ($message === '') {
-			return;
+			return false;
 		}
 		if (strlen($message) > self::MAX_MESSAGE_BYTES) {
 			$message = mb_strcut($message, 0, self::MAX_MESSAGE_BYTES - 3, 'UTF-8') . '…';
@@ -172,9 +172,11 @@ final class AINotificationsNtfy {
 		);
 
 		$status = is_numeric($response['status'] ?? null) ? (int)$response['status'] : 0;
-		if (($response['fail'] ?? true) || $status < 200 || $status >= 300) {
+		$delivered = !($response['fail'] ?? true) && $status >= 200 && $status < 300;
+		if (!$delivered) {
 			Minz_Log::warning('AI Notifications ntfy request failed (HTTP ' . $status . ').');
 		}
+		return $delivered;
 	}
 
 	/** @param array{server_url:string,topic:string,sequence_id:string,message:string,title:string,click:string,icon:string} $notification

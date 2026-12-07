@@ -64,6 +64,18 @@ final class AINotificationsDatabase extends Minz_ModelPdo {
 				setting_value TEXT NOT NULL
 			)
 			SQL,
+			<<<'SQL'
+			CREATE TABLE IF NOT EXISTS `_ai_notifications_story_clusters` (
+				id BIGSERIAL PRIMARY KEY,
+				story_label TEXT NOT NULL DEFAULT '',
+				story_summary TEXT NOT NULL DEFAULT '',
+				last_headline TEXT NOT NULL DEFAULT '',
+				created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				last_activity_at TIMESTAMPTZ NULL,
+				last_alert_at TIMESTAMPTZ NULL,
+				alert_claimed_until TIMESTAMPTZ NULL
+			)
+			SQL,
 		];
 
 		foreach ($sql as $statement) {
@@ -103,6 +115,23 @@ final class AINotificationsDatabase extends Minz_ModelPdo {
 			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS article_url_key CHAR(64) NOT NULL DEFAULT \'\'',
 			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS is_duplicate BOOLEAN NOT NULL DEFAULT FALSE',
 			'CREATE INDEX IF NOT EXISTS ai_notifications_results_article_url_key_idx ON `_ai_notifications_results` (article_url_key)',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS story_id BIGINT NULL',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS story_label TEXT NOT NULL DEFAULT \'\'',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS coverage_type VARCHAR(32) NOT NULL DEFAULT \'new_story\'',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS base_score SMALLINT NOT NULL DEFAULT 0',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS trend_bonus SMALLINT NOT NULL DEFAULT 0',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS trend_source_count INTEGER NOT NULL DEFAULT 0',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS trend_pool_size INTEGER NOT NULL DEFAULT 0',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS category_id INTEGER NOT NULL DEFAULT 0',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS publisher_key VARCHAR(255) NOT NULL DEFAULT \'\'',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS trend_eligible BOOLEAN NOT NULL DEFAULT FALSE',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS suppression_reason VARCHAR(64) NOT NULL DEFAULT \'\'',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS was_notified BOOLEAN NOT NULL DEFAULT FALSE',
+			'UPDATE `_ai_notifications_results` SET base_score = score WHERE base_score = 0 AND score <> 0',
+			'CREATE INDEX IF NOT EXISTS ai_notifications_story_clusters_activity_idx ON `_ai_notifications_story_clusters` (last_activity_at)',
+			'CREATE INDEX IF NOT EXISTS ai_notifications_results_story_time_idx ON `_ai_notifications_results` (story_id, classified_at) WHERE trend_eligible = TRUE',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS article_summary TEXT NOT NULL DEFAULT \'\'',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS coverage_reason TEXT NOT NULL DEFAULT \'\'',
 		];
 		foreach ($migrations as $statement) {
 			if ($this->pdo->exec($statement) === false) {
@@ -111,6 +140,14 @@ final class AINotificationsDatabase extends Minz_ModelPdo {
 			}
 		}
 		$this->backfillArticleUrlKeys();
+		$this->backfillMissingStoryIds();
+
+		if ($this->pdo->exec(
+			'ALTER TABLE `_ai_notifications_results` ALTER COLUMN story_id SET NOT NULL'
+		) === false) {
+			Minz_Log::error('AI Notifications could not enforce non-null story IDs: ' . json_encode($this->pdo->errorInfo()));
+			return false;
+		}
 		return true;
 	}
 
@@ -614,6 +651,62 @@ private function decodeSetting(string $value): mixed {
 		}
 	}
 
+	private function backfillMissingStoryIds(): void {
+		$rows = $this->pdo->query(<<<'SQL'
+			SELECT id, guid, entry_title, classified_at
+			FROM `_ai_notifications_results`
+			WHERE story_id IS NULL
+			ORDER BY id
+			SQL);
+
+		if ($rows === false) {
+			throw new RuntimeException('Could not load results needing story IDs.');
+		}
+
+		$insert = $this->pdo->prepare(<<<'SQL'
+			INSERT INTO `_ai_notifications_story_clusters`
+				(story_label, story_summary, last_headline, created_at, last_activity_at)
+			VALUES
+				(:label, '', :headline, :classified_at, :classified_at)
+			RETURNING id
+			SQL);
+
+		$update = $this->pdo->prepare(<<<'SQL'
+			UPDATE `_ai_notifications_results`
+			SET story_id = :story_id, story_label = :story_label
+			WHERE id = :result_id AND story_id IS NULL
+			SQL);
+
+		if ($insert === false || $update === false) {
+			throw new RuntimeException('Could not prepare the story ID backfill.');
+		}
+
+		while ($row = $rows->fetch(PDO::FETCH_ASSOC)) {
+			$label = trim((string)($row['entry_title'] ?? ''));
+			if ($label === '') {
+				$label = (string)$row['guid'];
+			}
+			$label = mb_substr($label, 0, 160);
+
+			if (!$insert->execute([
+				':label' => $label,
+				':headline' => mb_substr($label, 0, 240),
+				':classified_at' => $row['classified_at'],
+			])) {
+				throw new RuntimeException('Could not create a cluster for an existing result.');
+			}
+
+			$storyId = (int)$insert->fetchColumn();
+			if (!$update->execute([
+				':story_id' => $storyId,
+				':story_label' => $label,
+				':result_id' => (int)$row['id'],
+			])) {
+				throw new RuntimeException('Could not assign a story ID to an existing result.');
+			}
+		}
+	}
+
 	public function hasPriorArticleUrlKey(string $urlKey, int $feedId, string $guid): bool {
 		$statement = $this->pdo->prepare(<<<'SQL'
 			SELECT 1
@@ -670,8 +763,227 @@ private function decodeSetting(string $value): mixed {
 		return is_string($decision) ? $decision : null;
 	}
 
-	/** @param array{score:int,topics:list<string>,reason:string,interest_matches:list<string>,provider:string,model:string} $result */
-	public function saveResult(FreshRSS_Entry $entry, array $result, int $threshold, bool $isDuplicate): void {
+	public static function publisherKey(FreshRSS_Feed $feed): string {
+		$host = parse_url($feed->url(), PHP_URL_HOST);
+		if (is_string($host) && $host !== '') {
+			$host = strtolower(rtrim($host, '.'));
+			$host = preg_replace('/^www\./', '', $host) ?? $host;
+			return $host;
+		}
+
+		return 'feed:' . $feed->id();
+	}
+
+	/** @return list<array<string,mixed>> */
+	public function listActiveStoryClusters(
+		int $lookbackHours,
+		int $limit = 30,
+		?int $excludeFeedId = null,
+		?string $excludeGuid = null,
+		int $articleHistoryLimit = 10
+	): array {
+		$lookbackHours = max(1, min(48, $lookbackHours));
+		$limit = max(1, min(30, $limit));
+		$articleHistoryLimit = max(0, min(50, $articleHistoryLimit));
+
+		$sql = <<<SQL
+			SELECT id, story_label, story_summary, last_headline, last_activity_at, last_alert_at
+			FROM `_ai_notifications_story_clusters`
+			WHERE last_activity_at >= CURRENT_TIMESTAMP - INTERVAL '{$lookbackHours} hours'
+			ORDER BY last_activity_at DESC, id DESC
+			LIMIT {$limit}
+			SQL;
+
+		$statement = $this->pdo->query($sql);
+		$clusters = $statement === false ? false : $statement->fetchAll(PDO::FETCH_ASSOC);
+		if (!is_array($clusters) || $clusters === []) {
+			return [];
+		}
+
+		if ($articleHistoryLimit === 0) {
+			foreach ($clusters as &$cluster) {
+				$cluster['recent_articles'] = [];
+			}
+			unset($cluster);
+			return $clusters;
+		}
+
+
+		$storyIds = array_map(
+			static fn(array $cluster): int => (int)$cluster['id'],
+			$clusters
+		);
+		$storyIdList = implode(', ', $storyIds);
+
+		$excludeCurrentSql = '';
+		$articleParams = [];
+		if ($excludeFeedId !== null && $excludeGuid !== null) {
+			$excludeCurrentSql = 'AND NOT (feed_id = :exclude_feed_id AND guid = :exclude_guid)';
+			$articleParams = [
+				':exclude_feed_id' => $excludeFeedId,
+				':exclude_guid' => $excludeGuid,
+			];
+		}
+
+		$articleSql = <<<SQL
+			WITH ranked_articles AS (
+				SELECT story_id, entry_title, article_summary, feed_name, classified_at,
+					ROW_NUMBER() OVER (
+						PARTITION BY story_id
+						ORDER BY classified_at DESC, id DESC
+					) AS article_rank
+				FROM `_ai_notifications_results`
+				WHERE story_id IN ({$storyIdList})
+					AND trend_eligible = TRUE
+					AND article_summary <> ''
+					AND classified_at >= CURRENT_TIMESTAMP - INTERVAL '{$lookbackHours} hours'
+					{$excludeCurrentSql}
+			)
+			SELECT story_id, entry_title, article_summary, feed_name, classified_at
+			FROM ranked_articles
+			WHERE article_rank <= {$articleHistoryLimit}
+			ORDER BY story_id, classified_at DESC
+			SQL;
+
+		$articleStatement = $this->pdo->prepare($articleSql);
+		if ($articleStatement === false || !$articleStatement->execute($articleParams)) {
+			throw new RuntimeException('Could not load recent article summaries for story clusters.');
+		}
+
+		$articlesByStory = [];
+		while ($article = $articleStatement->fetch(PDO::FETCH_ASSOC)) {
+			$storyId = (int)$article['story_id'];
+			$articlesByStory[$storyId][] = [
+				'title' => (string)$article['entry_title'],
+				'article_summary' => (string)$article['article_summary'],
+				'publisher' => (string)$article['feed_name'],
+				'classified_at' => (string)$article['classified_at'],
+			];
+		}
+
+		foreach ($clusters as &$cluster) {
+			$cluster['recent_articles'] = $articlesByStory[(int)$cluster['id']] ?? [];
+		}
+		unset($cluster);
+
+		return $clusters;
+	}
+
+	public function createStoryCluster(string $label, string $summary): int {
+		$statement = $this->pdo->prepare(<<<'SQL'
+			INSERT INTO `_ai_notifications_story_clusters` (story_label, story_summary)
+			VALUES (:story_label, :story_summary)
+			RETURNING id
+			SQL);
+
+		if ($statement === false || !$statement->execute([
+			':story_label' => mb_substr($label, 0, 160),
+			':story_summary' => mb_substr($summary, 0, 600),
+		])) {
+			throw new RuntimeException('Could not create an AI Notifications story cluster.');
+		}
+
+		return (int)$statement->fetchColumn();
+	}
+
+	public function updateStoryClusterActivity(
+		int $storyId,
+		string $label,
+		string $summary,
+		string $headline
+	): void {
+		$statement = $this->pdo->prepare(<<<'SQL'
+			UPDATE `_ai_notifications_story_clusters`
+			SET story_label = CASE WHEN :story_label <> '' THEN :story_label ELSE story_label END,
+				story_summary = CASE WHEN :story_summary <> '' THEN :story_summary ELSE story_summary END,
+				last_headline = :last_headline,
+				last_activity_at = CURRENT_TIMESTAMP
+			WHERE id = :id
+			SQL);
+
+		$statement->execute([
+			':story_label' => mb_substr($label, 0, 160),
+			':story_summary' => mb_substr($summary, 0, 600),
+			':last_headline' => mb_substr(
+				trim(preg_replace('/\s+/u', ' ', strip_tags($headline)) ?? ''),
+				0,
+				240
+			),
+			':id' => $storyId,
+		]);
+	}
+
+	public function cleanupStoryClusters(int $inactiveHours): int {
+		$inactiveHours = max(2, min(96, $inactiveHours));
+		$statement = $this->pdo->prepare(<<<SQL
+			DELETE FROM `_ai_notifications_story_clusters`
+			WHERE COALESCE(last_activity_at, created_at)
+				< CURRENT_TIMESTAMP - INTERVAL '{$inactiveHours} hours'
+			SQL);
+
+		if ($statement === false || !$statement->execute()) {
+			throw new RuntimeException('Could not clean up expired AI Notifications story clusters.');
+		}
+
+		return $statement->rowCount();
+	}
+
+	public function countStoryPublishers(
+		int $storyId,
+		int $lookbackHours,
+		?int $categoryId,
+		int $feedId,
+		string $guid,
+		string $publisherKey
+	): int {
+		$lookbackHours = max(1, min(48, $lookbackHours));
+		$categoryFilter = $categoryId === null ? '' : ' AND category_id = :category_id';
+
+		$sql = <<<SQL
+			SELECT COUNT(DISTINCT publisher_key)
+			FROM (
+				SELECT publisher_key
+				FROM `_ai_notifications_results`
+				WHERE story_id = :story_id
+					AND trend_eligible = TRUE
+					AND classified_at >= CURRENT_TIMESTAMP - INTERVAL '{$lookbackHours} hours'
+					AND NOT (feed_id = :feed_id AND guid = :guid)
+					{$categoryFilter}
+				UNION
+				SELECT :publisher_key
+			) AS story_publishers
+			SQL;
+
+		$statement = $this->pdo->prepare($sql);
+		$params = [
+			':story_id' => $storyId,
+			':feed_id' => $feedId,
+			':guid' => $guid,
+			':publisher_key' => $publisherKey,
+		];
+		if ($categoryId !== null) {
+			$params[':category_id'] = $categoryId;
+		}
+
+		if ($statement === false || !$statement->execute($params)) {
+			throw new RuntimeException('Could not count AI Notifications story publishers.');
+		}
+
+		return (int)$statement->fetchColumn();
+	}
+
+	/** @param array<string,mixed> $result */
+	public function saveResult(
+		FreshRSS_Entry $entry,
+		array $result,
+		int $threshold,
+		bool $isDuplicate,
+		int $storyId,
+		bool $trendEligible,
+		int $categoryId,
+		string $publisherKey,
+		string $suppressionReason
+	): void {
 		$contentHash = self::contentHash($entry);
 		$articleUrlKey = self::articleUrlKey($entry);
 		$decision = $result['score'] >= $threshold ? 'notify' : 'skip';
@@ -679,21 +991,32 @@ private function decodeSetting(string $value): mixed {
 
 		$statement = $this->pdo->prepare(<<<'SQL'
 			INSERT INTO `_ai_notifications_results`
-				(entry_id, feed_id, guid, entry_title, entry_link, feed_name, score, topics, reason,
-				interest_matches, decision, provider, model, content_hash, article_url_key,
-				is_duplicate, classified_at)
+				(entry_id, feed_id, guid, entry_title, entry_link, feed_name,
+				score, base_score, trend_bonus, trend_source_count, trend_pool_size,
+				topics, reason, article_summary, interest_matches, decision, provider, model, content_hash,
+				article_url_key, is_duplicate, story_id, story_label, coverage_type, coverage_reason,
+				category_id, publisher_key, trend_eligible, suppression_reason,
+				was_notified, classified_at)
 			VALUES
-				(:entry_id, :feed_id, :guid, :entry_title, :entry_link, :feed_name, :score, :topics, :reason,
-				:interest_matches, :decision, :provider, :model, :content_hash, :article_url_key,
-				:is_duplicate, CURRENT_TIMESTAMP)
+				(:entry_id, :feed_id, :guid, :entry_title, :entry_link, :feed_name,
+				:score, :base_score, :trend_bonus, :trend_source_count, :trend_pool_size,
+				:topics, :reason, :article_summary, :interest_matches, :decision, :provider, :model, :content_hash,
+				:article_url_key, :is_duplicate, :story_id, :story_label, :coverage_type, :coverage_reason,
+				:category_id, :publisher_key, :trend_eligible, :suppression_reason,
+				FALSE, CURRENT_TIMESTAMP)
 			ON CONFLICT (feed_id, guid) DO UPDATE SET
 				entry_id = EXCLUDED.entry_id,
 				entry_title = EXCLUDED.entry_title,
 				entry_link = EXCLUDED.entry_link,
 				feed_name = EXCLUDED.feed_name,
 				score = EXCLUDED.score,
+				base_score = EXCLUDED.base_score,
+				trend_bonus = EXCLUDED.trend_bonus,
+				trend_source_count = EXCLUDED.trend_source_count,
+				trend_pool_size = EXCLUDED.trend_pool_size,
 				topics = EXCLUDED.topics,
 				reason = EXCLUDED.reason,
+				article_summary = EXCLUDED.article_summary,
 				interest_matches = EXCLUDED.interest_matches,
 				decision = EXCLUDED.decision,
 				provider = EXCLUDED.provider,
@@ -701,17 +1024,19 @@ private function decodeSetting(string $value): mixed {
 				content_hash = EXCLUDED.content_hash,
 				article_url_key = EXCLUDED.article_url_key,
 				is_duplicate = EXCLUDED.is_duplicate,
+				story_id = EXCLUDED.story_id,
+				story_label = EXCLUDED.story_label,
+				coverage_type = EXCLUDED.coverage_type,
+				coverage_reason = EXCLUDED.coverage_reason,
+				category_id = EXCLUDED.category_id,
+				publisher_key = EXCLUDED.publisher_key,
+				trend_eligible = EXCLUDED.trend_eligible,
+				suppression_reason = EXCLUDED.suppression_reason,
+				was_notified = FALSE,
 				classified_at = CURRENT_TIMESTAMP
 			SQL);
 
-		if ($statement === false) {
-			throw new RuntimeException(
-				'Could not prepare AI Notifications classification result: ' .
-				json_encode($this->pdo->errorInfo())
-			);
-		}
-
-		$executed = $statement->execute([
+		if ($statement === false || !$statement->execute([
 			':entry_id' => $entry->id(),
 			':feed_id' => $entry->feedId(),
 			':guid' => $entry->guid(),
@@ -719,8 +1044,13 @@ private function decodeSetting(string $value): mixed {
 			':entry_link' => html_entity_decode($entry->link(), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
 			':feed_name' => $feedName,
 			':score' => $result['score'],
+			':base_score' => $result['base_score'],
+			':trend_bonus' => $result['trend_bonus'],
+			':trend_source_count' => $result['trend_source_count'],
+			':trend_pool_size' => $result['trend_pool_size'],
 			':topics' => json_encode($result['topics'], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
 			':reason' => $result['reason'],
+			':article_summary' => $result['article_summary'],
 			':interest_matches' => json_encode($result['interest_matches'], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
 			':decision' => $decision,
 			':provider' => $result['provider'],
@@ -728,14 +1058,94 @@ private function decodeSetting(string $value): mixed {
 			':content_hash' => $contentHash,
 			':article_url_key' => $articleUrlKey,
 			':is_duplicate' => $isDuplicate ? '1' : '0',
-		]);
-
-		if (!$executed) {
+			':story_id' => $storyId,
+			':story_label' => $result['story_label'],
+			':coverage_type' => $result['coverage_type'],
+			':coverage_reason' => in_array($result['coverage_type'], ['analysis', 'substantive_update'], true)
+				? ($result['coverage_reason'] ?? '')
+				: '',
+			':category_id' => $categoryId,
+			':publisher_key' => $publisherKey,
+			':trend_eligible' => $trendEligible ? '1' : '0',
+			':suppression_reason' => $suppressionReason,
+		])) {
 			throw new RuntimeException(
 				'Could not save AI Notifications classification result: ' .
-				json_encode($statement->errorInfo())
+				json_encode($statement === false ? $this->pdo->errorInfo() : $statement->errorInfo())
 			);
 		}
+	}
+
+	public function hasRecentStoryAlert(int $storyId, int $lookbackHours): bool {
+		$lookbackHours = max(1, min(48, $lookbackHours));
+		$sql = <<<SQL
+			SELECT 1
+			FROM `_ai_notifications_story_clusters`
+			WHERE id = :id
+				AND (
+					last_alert_at >= CURRENT_TIMESTAMP - INTERVAL '{$lookbackHours} hours'
+					OR alert_claimed_until > CURRENT_TIMESTAMP
+				)
+			LIMIT 1
+			SQL;
+		$statement = $this->pdo->prepare($sql);
+		$statement->execute([':id' => $storyId]);
+		return $statement->fetchColumn() !== false;
+	}
+
+	public function claimStoryAlert(int $storyId, int $lookbackHours): bool {
+		$lookbackHours = max(1, min(48, $lookbackHours));
+		$statement = $this->pdo->prepare(<<<SQL
+			UPDATE `_ai_notifications_story_clusters`
+			SET alert_claimed_until = CURRENT_TIMESTAMP + INTERVAL '2 minutes'
+			WHERE id = :id
+				AND (
+					last_alert_at IS NULL
+					OR last_alert_at < CURRENT_TIMESTAMP - INTERVAL '{$lookbackHours} hours'
+				)
+				AND (alert_claimed_until IS NULL OR alert_claimed_until < CURRENT_TIMESTAMP)
+			SQL);
+		$statement->execute([':id' => $storyId]);
+		return $statement->rowCount() === 1;
+	}
+
+	public function completeStoryAlert(int $storyId, bool $delivered): void {
+		if ($delivered) {
+			$statement = $this->pdo->prepare(<<<'SQL'
+				UPDATE `_ai_notifications_story_clusters`
+				SET last_alert_at = CURRENT_TIMESTAMP, alert_claimed_until = NULL
+				WHERE id = :id
+				SQL);
+		} else {
+			$statement = $this->pdo->prepare(<<<'SQL'
+				UPDATE `_ai_notifications_story_clusters`
+				SET alert_claimed_until = NULL
+				WHERE id = :id
+				SQL);
+		}
+		$statement->execute([':id' => $storyId]);
+	}
+
+	public function markResultNotified(int $feedId, string $guid): void {
+		$statement = $this->pdo->prepare(<<<'SQL'
+			UPDATE `_ai_notifications_results`
+			SET was_notified = TRUE
+			WHERE feed_id = :feed_id AND guid = :guid
+			SQL);
+		$statement->execute([':feed_id' => $feedId, ':guid' => $guid]);
+	}
+
+	public function setResultSuppressionReason(int $feedId, string $guid, string $reason): void {
+		$statement = $this->pdo->prepare(<<<'SQL'
+			UPDATE `_ai_notifications_results`
+			SET suppression_reason = :reason
+			WHERE feed_id = :feed_id AND guid = :guid
+			SQL);
+		$statement->execute([
+			':reason' => $reason,
+			':feed_id' => $feedId,
+			':guid' => $guid,
+		]);
 	}
 
 	/** @return list<array<string,mixed>> */
@@ -743,8 +1153,11 @@ private function decodeSetting(string $value): mixed {
 		$limit = max(1, min(100, $limit));
 		$sql = <<<SQL
 			SELECT r.entry_id, r.feed_id, r.guid, r.entry_title, r.entry_link, r.feed_name,
-				r.score, r.reason, r.decision, r.provider, r.model, r.classified_at,
+				r.score, r.article_summary, r.reason, r.decision, r.provider, r.model, r.classified_at,
 				f.feedback, f.created_at AS feedback_at,
+				r.base_score, r.trend_bonus, r.trend_source_count, r.trend_pool_size,
+				r.story_id, r.story_label, r.coverage_type, r.coverage_reason, r.suppression_reason,
+				CASE WHEN r.was_notified THEN 1 ELSE 0 END AS was_notified,
 				CASE WHEN r.is_duplicate THEN 1 ELSE 0 END AS is_duplicate
 			FROM `_ai_notifications_results` r
 			LEFT JOIN `_ai_notifications_feedback` f
