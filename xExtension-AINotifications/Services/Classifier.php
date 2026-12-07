@@ -164,8 +164,8 @@ PROMPT;
 			"Use this output format if earlier instructions specify a different field list. " .
 			"Return exactly ten JSON fields: score, topics, reason, interest_matches, " .
 			"story_match_id, story_label, story_summary, coverage_type, article_summary, coverage_reason. " .
-			"article_summary must be one to four concise factual sentences about this article, " .
-			"no more than 600 characters, and separate from the scoring reason. " .
+			"Always include a non-empty article_summary string, even when it overlaps story_summary. " .
+			"Use one to four concise factual sentences about the current article, up to 600 characters, separate from the scoring reason. " .
 			"Keep score independent of story history. Use story_match_id only for a supplied " .
 			"cluster about the same specific developing event. For a matched story, coverage_type " .
 			"must be repeat, analysis, or substantive_update. If no cluster matches, set story_match_id to null " .
@@ -627,6 +627,21 @@ PROMPT;
 		}
 
 		$decoded = json_decode(trim($text), true);
+		$reportedArticleSummary = $decoded['article_summary'] ?? null;
+		if (
+			is_array($decoded) &&
+			array_key_exists('story_match_id', $decoded) &&
+			$decoded['story_match_id'] === null &&
+			($decoded['coverage_type'] ?? null) === 'new_story' &&
+			($reportedArticleSummary === null ||
+				(is_string($reportedArticleSummary) && trim($reportedArticleSummary) === '')) &&
+			is_string($decoded['story_summary'] ?? null)
+		) {
+			$summary = trim(preg_replace('/\s+/u', ' ', strip_tags($decoded['story_summary'])) ?? '');
+			if ($summary !== '') {
+				$decoded['article_summary'] = $summary;
+			}
+		}
 		$expectedKeys = [
 			'score',
 			'topics',

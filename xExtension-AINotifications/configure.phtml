@@ -22,8 +22,15 @@ $unfinishedQueueJobs = $this->getUnfinishedQueueJobs();
 $unfinishedQueueCount = $unfinishedQueueJobs === null ? null : count($unfinishedQueueJobs);
 $recentResults = $this->getRecentResults();
 $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()));
+$defaults = AINotificationsExtension::configurableSettingsDefaults();
+$defaultHints = array_diff_key($defaults, [
+	'system_prompt' => true,
+	'feed_selection_mode' => true,
+	'feed_selection' => true,
+]);
 ?>
-<form action="<?= $configureUrl ?>" method="post" id="ai-notifications-settings">
+<form action="<?= $configureUrl ?>" method="post" id="ai-notifications-settings"
+	data-setting-defaults="<?= $escape(json_encode($defaultHints, JSON_THROW_ON_ERROR)) ?>">
 	<input type="hidden" name="_csrf" value="<?= FreshRSS_Auth::csrfToken() ?>" />
 	<input type="hidden" name="settings_revision" value="<?= $this->getSettingsRevision() ?>" />
 
@@ -139,6 +146,10 @@ $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()))
 		<label class="group-name" for="system_prompt">AI system prompt</label>
 		<div class="group-controls">
 			<textarea name="system_prompt" id="system_prompt" class="w100" rows="20"><?= $escape($this->getSettingString('system_prompt') ?: AINotificationsClassifier::DEFAULT_SYSTEM_PROMPT) ?></textarea>
+			<details>
+				<summary><small><em>Default: built-in classification prompt</em></small></summary>
+				<pre style="white-space: pre-wrap;"><?= $escape(AINotificationsClassifier::DEFAULT_SYSTEM_PROMPT) ?></pre>
+			</details>
 			<p class="help">Controls how the AI evaluates articles. The built-in default is shown when no custom prompt is saved. Clear this field and save to restore the default.</p>
 			<p class="help">The classifier expects valid JSON containing score, topics, reason, and interest_matches. Preserve this output structure when customizing the prompt.</p>
 		</div>
@@ -151,6 +162,10 @@ $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()))
 		<div class="group-controls">
 			<label><input type="radio" name="feed_selection_mode" value="include" <?= $selectionMode === 'include' ? 'checked' : '' ?> /> Inclusion list: process only selected feeds</label><br />
 			<label><input type="radio" name="feed_selection_mode" value="exclude" <?= $selectionMode !== 'include' ? 'checked' : '' ?> /> Exclusion list: process everything except selected feeds</label>
+			<small style="display: block;"><em>Default:
+				<?= $defaults['feed_selection_mode'] === 'include' ? 'Inclusion list' : 'Exclusion list' ?>,
+				with no feeds or categories selected.
+			</em></small>
 			<p class="help">Select a category to apply the rule to all its feeds. Individual feed choices can override their category. New feeds inherit their category's rule.</p>
 		</div>
 	</div>
@@ -584,10 +599,20 @@ $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()))
 	</details>
 
 	<div class="form-group">
-		<div class="group-controls">
+		<div class="group-controls" style="display: flex; flex-wrap: wrap; gap: .5em;">
 			<button type="submit" class="btn">Save settings</button>
+			<button type="submit" class="btn btn-attention"
+				id="ai-notifications-reset-button" form="ai-notifications-reset-settings" disabled>
+				Reset settings (keep AI setup and preferences)
+			</button>
 		</div>
 	</div>
+</form>
+
+<form action="<?= $configureUrl ?>" method="post" id="ai-notifications-reset-settings">
+	<input type="hidden" name="_csrf" value="<?= FreshRSS_Auth::csrfToken() ?>" />
+	<input type="hidden" name="settings_revision" value="<?= $this->getSettingsRevision() ?>" />
+	<input type="hidden" name="reset_settings" value="1" />
 </form>
 
 <section id="ai-classification-queue">

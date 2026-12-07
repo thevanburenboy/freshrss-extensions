@@ -81,9 +81,66 @@
 		syncJson();
 	}
 
-	if (document.readyState === 'loading') {
-		document.addEventListener('DOMContentLoaded', initFeedSelection, { once: true });
-	} else {
+	function initSettingsPage() {
+		const form = document.getElementById('ai-notifications-settings');
+		if (!form || form.dataset.aiSettingsReady) return;
+		form.dataset.aiSettingsReady = 'true';
+
+		const defaults = JSON.parse(form.dataset.settingDefaults || '{}');
+		const controls = form.querySelectorAll(
+			'input[name]:not([type="hidden"]):not([type="radio"]), select[name], textarea[name]'
+		);
+
+		for (const control of controls) {
+			if (!Object.prototype.hasOwnProperty.call(defaults, control.name)) continue;
+
+			const value = defaults[control.name];
+			let label = value;
+			if (control.tagName === 'SELECT') {
+				const option = Array.from(control.options).find((option) => option.value === value);
+				label = option?.textContent.trim() ?? value;
+			} else if (typeof value === 'boolean') {
+				label = value ? 'On' : 'Off';
+			} else if (value === '') {
+				label = 'Blank';
+			}
+
+			const hint = document.createElement('small');
+			hint.id = control.id + '-default';
+			hint.style.display = 'block';
+			hint.style.fontStyle = 'italic';
+			hint.textContent = 'Default: ' + label;
+			control.insertAdjacentElement('afterend', hint);
+
+			const describedBy = control.getAttribute('aria-describedby');
+			control.setAttribute('aria-describedby', describedBy ? describedBy + ' ' + hint.id : hint.id);
+		}
+
+		const resetButton = document.getElementById('ai-notifications-reset-button');
+		if (resetButton?.form) {
+			resetButton.form.addEventListener('submit', (event) => {
+				if (!window.confirm(
+					'Reset feed, scoring, queue, and notification settings to defaults? '
+					+ 'This clears ntfy and webhook destinations and credentials. '
+					+ 'Your saved AI providers, system prompt, interests, and avoid preferences are kept.'
+				)) {
+					event.preventDefault();
+				}
+			});
+			resetButton.disabled = false;
+		}
+
 		initFeedSelection();
+	}
+
+	function init() {
+		initSettingsPage();
+		document.getElementById('slider')?.addEventListener('freshrss:slider-load', initSettingsPage);
+	}
+
+	if (document.readyState === 'loading') {
+		document.addEventListener('DOMContentLoaded', init, { once: true });
+	} else {
+		init();
 	}
 }());

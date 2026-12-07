@@ -193,6 +193,13 @@ final class AINotificationsExtension extends Minz_Extension {
 		}
 
 		if (Minz_Request::isPost()) {
+			if (($_POST['reset_settings'] ?? '') === '1') {
+				$this->persistSettingsForm(
+					self::resettableSettingsDefaults(),
+					'Settings restored to defaults. Your AI providers, system prompt, and preferences were kept.'
+				);
+				return;
+			}
 			$testProvider = trim(Minz_Request::paramString('test_provider', plaintext: true));
 
 			if ($testProvider !== '') {
@@ -378,28 +385,29 @@ final class AINotificationsExtension extends Minz_Extension {
 				);
 			}
 
-			try {
-				if (!$this->schemaReady) {
-					throw new RuntimeException('The AI Notifications settings database is unavailable.');
-				}
+			$this->persistSettingsForm($settings, 'AI Notifications settings saved.');
+		}
+	}
 
-				$revision = $this->saveSettings($settings, Minz_Request::paramInt('settings_revision'));
-				if ($revision === null) {
-					Minz_Request::bad(
-						'These settings changed in another open page. Reload this page before saving again.',
-						$this->configureRedirect()
-					);
-					return;
-				}
-
-				Minz_Request::good('AI Notifications settings saved.', $this->configureRedirect());
-			} catch (Throwable $e) {
-				Minz_Log::error('AI Notifications could not save settings: ' . $e->getMessage());
+	/** @param array<string,mixed> $settings */
+	private function persistSettingsForm(array $settings, string $successMessage): void {
+		try {
+			$revision = $this->saveSettings($settings, Minz_Request::paramInt('settings_revision'));
+			if ($revision === null) {
 				Minz_Request::bad(
-					'Could not save AI Notifications settings to the database. Check the FreshRSS log.',
+					'These settings changed in another open page. Reload this page and try again.',
 					$this->configureRedirect()
 				);
+				return;
 			}
+
+			Minz_Request::good($successMessage, $this->configureRedirect());
+		} catch (Throwable $e) {
+			Minz_Log::error('AI Notifications could not save settings: ' . $e->getMessage());
+			Minz_Request::bad(
+				'Could not save AI Notifications settings to the database. Check the FreshRSS log.',
+				$this->configureRedirect()
+			);
 		}
 	}
 
@@ -557,20 +565,34 @@ final class AINotificationsExtension extends Minz_Extension {
 
 	/** @return array<string,mixed> */
 	public static function settingsDefaults(): array {
+		return self::configurableSettingsDefaults() + [
+			'primary_cooldown_until' => 0,
+			'queue_pause_until' => 0,
+			'ntfy_feedback_secret' => bin2hex(random_bytes(32)),
+		];
+	}
+
+	/** @return array<string,mixed> */
+	public static function configurableSettingsDefaults(): array {
 		return [
 			'api_url' => '',
 			'api_key' => '',
 			'model' => self::DEFAULT_MODEL,
+			'timeout' => self::DEFAULT_TIMEOUT,
 			'fallback_enabled' => false,
 			'fallback_api_url' => '',
 			'fallback_api_key' => '',
 			'fallback_model' => '',
 			'fallback_timeout' => self::DEFAULT_TIMEOUT,
-			'primary_cooldown_until' => 0,
-			'queue_pause_until' => 0,
 			'interests' => '',
 			'avoid' => '',
 			'system_prompt' => '',
+		] + self::resettableSettingsDefaults();
+	}
+
+	/** @return array<string,mixed> */
+	private static function resettableSettingsDefaults(): array {
+		return [
 			'threshold' => 8,
 			'ignore_auto_read' => true,
 			'suppress_read_notifications' => true,
@@ -600,7 +622,6 @@ final class AINotificationsExtension extends Minz_Extension {
 			'read_history_scope' => 'all_feeds',
 			'read_history_grouping' => 'feed',
 			'batch_size' => self::DEFAULT_BATCH_SIZE,
-			'timeout' => self::DEFAULT_TIMEOUT,
 			'max_queue_size' => self::DEFAULT_MAX_QUEUE_SIZE,
 			'enable_tags' => true,
 			'feed_selection_mode' => 'exclude',
@@ -619,7 +640,6 @@ final class AINotificationsExtension extends Minz_Extension {
 			'ntfy_left_button_action' => 'good',
 			'ntfy_right_button_enabled' => false,
 			'ntfy_right_button_action' => 'bad',
-			'ntfy_feedback_secret' => bin2hex(random_bytes(32)),
 			'webhook_enabled' => false,
 			'webhook_ignore_updated' => true,
 			'webhook_url' => '',
