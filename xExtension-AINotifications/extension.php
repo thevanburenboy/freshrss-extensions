@@ -35,7 +35,7 @@ final class AINotificationsExtension extends Minz_Extension {
 		'min_percent' => [0, 100],
 		'boost' => [0, 10],
 	];
-	private const DB_SCHEMA_VERSION = 10;
+	private const DB_SCHEMA_VERSION = 11;
 
 	/** @var array<string,mixed>|null */
 	private ?array $settingsCache = null;

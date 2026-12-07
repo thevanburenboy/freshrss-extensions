@@ -131,6 +131,7 @@ final class AINotificationsDatabase extends Minz_ModelPdo {
 			'CREATE INDEX IF NOT EXISTS ai_notifications_story_clusters_activity_idx ON `_ai_notifications_story_clusters` (last_activity_at)',
 			'CREATE INDEX IF NOT EXISTS ai_notifications_results_story_time_idx ON `_ai_notifications_results` (story_id, classified_at) WHERE trend_eligible = TRUE',
 			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS article_summary TEXT NOT NULL DEFAULT \'\'',
+			'ALTER TABLE `_ai_notifications_results` ADD COLUMN IF NOT EXISTS coverage_reason TEXT NOT NULL DEFAULT \'\'',
 		];
 		foreach ($migrations as $statement) {
 			if ($this->pdo->exec($statement) === false) {
@@ -993,14 +994,14 @@ private function decodeSetting(string $value): mixed {
 				(entry_id, feed_id, guid, entry_title, entry_link, feed_name,
 				score, base_score, trend_bonus, trend_source_count, trend_pool_size,
 				topics, reason, article_summary, interest_matches, decision, provider, model, content_hash,
-				article_url_key, is_duplicate, story_id, story_label, coverage_type,
+				article_url_key, is_duplicate, story_id, story_label, coverage_type, coverage_reason,
 				category_id, publisher_key, trend_eligible, suppression_reason,
 				was_notified, classified_at)
 			VALUES
 				(:entry_id, :feed_id, :guid, :entry_title, :entry_link, :feed_name,
 				:score, :base_score, :trend_bonus, :trend_source_count, :trend_pool_size,
 				:topics, :reason, :article_summary, :interest_matches, :decision, :provider, :model, :content_hash,
-				:article_url_key, :is_duplicate, :story_id, :story_label, :coverage_type,
+				:article_url_key, :is_duplicate, :story_id, :story_label, :coverage_type, :coverage_reason,
 				:category_id, :publisher_key, :trend_eligible, :suppression_reason,
 				FALSE, CURRENT_TIMESTAMP)
 			ON CONFLICT (feed_id, guid) DO UPDATE SET
@@ -1026,6 +1027,7 @@ private function decodeSetting(string $value): mixed {
 				story_id = EXCLUDED.story_id,
 				story_label = EXCLUDED.story_label,
 				coverage_type = EXCLUDED.coverage_type,
+				coverage_reason = EXCLUDED.coverage_reason,
 				category_id = EXCLUDED.category_id,
 				publisher_key = EXCLUDED.publisher_key,
 				trend_eligible = EXCLUDED.trend_eligible,
@@ -1059,6 +1061,9 @@ private function decodeSetting(string $value): mixed {
 			':story_id' => $storyId,
 			':story_label' => $result['story_label'],
 			':coverage_type' => $result['coverage_type'],
+			':coverage_reason' => in_array($result['coverage_type'], ['analysis', 'substantive_update'], true)
+				? ($result['coverage_reason'] ?? '')
+				: '',
 			':category_id' => $categoryId,
 			':publisher_key' => $publisherKey,
 			':trend_eligible' => $trendEligible ? '1' : '0',
@@ -1151,7 +1156,7 @@ private function decodeSetting(string $value): mixed {
 				r.score, r.article_summary, r.reason, r.decision, r.provider, r.model, r.classified_at,
 				f.feedback, f.created_at AS feedback_at,
 				r.base_score, r.trend_bonus, r.trend_source_count, r.trend_pool_size,
-				r.story_id, r.story_label, r.coverage_type, r.suppression_reason,
+				r.story_id, r.story_label, r.coverage_type, r.coverage_reason, r.suppression_reason,
 				CASE WHEN r.was_notified THEN 1 ELSE 0 END AS was_notified,
 				CASE WHEN r.is_duplicate THEN 1 ELSE 0 END AS is_duplicate
 			FROM `_ai_notifications_results` r

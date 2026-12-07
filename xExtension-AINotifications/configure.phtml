@@ -596,6 +596,9 @@ $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()))
 				<?php if ($storyLabel !== ''): ?>
 					<p class="help">Story: <?= $escape($storyLabel) ?> · <?= $escape($coverageType) ?></p>
 				<?php endif; ?>
+				<?php if (($item['coverage_reason'] ?? '') !== ''): ?>
+					<p><strong>Coverage reason:</strong> <?= $escape((string)$item['coverage_reason']) ?></p>
+				<?php endif; ?>
 				<?php if ($articleSummary !== ''): ?>
 					<p><strong>Article summary:</strong> <?= $escape($articleSummary) ?></p>
 				<?php endif; ?>
