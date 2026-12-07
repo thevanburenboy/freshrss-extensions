@@ -502,27 +502,75 @@ PROMPT;
 			);
 		}
 
-		if ($response['body'] === '') {
-			return $this->providerFailure(
-				$provider,
-				$providerName,
-				$status,
-				'invalid_response',
-				'Provider returned an empty response body.',
-				true,
-				0
-			);
-		}
+		$body = $response['body'];
+		$envelope = json_decode($body, true);
+		$choice = $envelope['choices'][0] ?? null;
+		$assistantMessage = $choice['message'] ?? null;
+		$text = $assistantMessage['content'] ?? null;
 
-		$envelope = json_decode($response['body'], true);
-		$text = is_array($envelope) ? ($envelope['choices'][0]['message']['content'] ?? null) : null;
+		$logInvalidResponse = static function (string $reason, array $details = []) use (
+			$providerName, $provider, $host, $status, $request, $response,
+			$body, $envelope, $choice, $assistantMessage, $text
+		): void {
+			if ($status !== 200) {
+				return;
+			}
+
+			$details += [
+				'reason' => $reason,
+				'provider' => $providerName,
+				'host' => $host,
+				'requested_model' => $provider['model'],
+				'request_bytes' => strlen($request),
+				'body_bytes' => strlen($body),
+				'redirects' => $response['redirect_count'] ?? null,
+				'assistant_content_type' => get_debug_type($text),
+				'assistant_content_bytes' => is_string($text) ? strlen($text) : null,
+				'has_gemini_candidates' => isset($envelope['candidates']),
+				'has_refusal' => !empty($assistantMessage['refusal']),
+				'has_tool_calls' => !empty($assistantMessage['tool_calls']),
+				'has_reasoning_content' => !empty($assistantMessage['reasoning_content']),
+			];
+
+			foreach ([
+				'response_id' => $envelope['id'] ?? $envelope['responseId'] ?? null,
+				'returned_model' => $envelope['model'] ?? $envelope['modelVersion'] ?? null,
+				'finish_reason' => $choice['finish_reason'] ?? $envelope['candidates'][0]['finishReason'] ?? null,
+				'prompt_block_reason' => $envelope['promptFeedback']['blockReason'] ?? null,
+				'prompt_tokens' => $envelope['usage']['prompt_tokens'] ?? null,
+				'completion_tokens' => $envelope['usage']['completion_tokens'] ?? null,
+				'reasoning_tokens' => $envelope['usage']['completion_tokens_details']['reasoning_tokens'] ?? null,
+			] as $field => $value) {
+				if (is_int($value) || (is_string($value) && preg_match('~\A[A-Za-z0-9._:/-]{1,128}\z~', $value) === 1)) {
+					$details[$field] = $value;
+				}
+			}
+
+			Minz_Log::warning('AI Notifications rejected HTTP 200: ' . json_encode(
+				$details,
+				JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
+			));
+		};
+
 		if (!is_string($text)) {
+			$reason = match (true) {
+				$body === '' => 'empty_http_body',
+				str_starts_with(ltrim($body), '<') => 'html_or_xml_body',
+				preg_match('/\A(?:data|event):/', ltrim($body)) === 1 => 'streaming_body',
+				json_last_error() !== JSON_ERROR_NONE => 'invalid_http_body_json',
+				isset($envelope['error']) => 'error_envelope',
+				default => 'missing_assistant_text',
+			};
+			$logInvalidResponse($reason, ['json_error' => json_last_error_msg()]);
+
 			return $this->providerFailure(
 				$provider,
 				$providerName,
 				$status,
 				'invalid_response',
-				'Response did not contain choices[0].message.content.',
+				$body === ''
+					? 'Provider returned an empty response body.'
+					: 'Response did not contain choices[0].message.content.',
 				true,
 				0
 			);
@@ -579,30 +627,41 @@ PROMPT;
 		sort($expectedKeys);
 		sort($actualKeys);
 
-		if (
-			$actualKeys !== $expectedKeys ||
-			!is_int($decoded['score'] ?? null) ||
-			$decoded['score'] < 0 ||
-			$decoded['score'] > 10 ||
+		$validationError = match (true) {
+			trim($text) === '' => 'empty_assistant_text',
+			str_starts_with(ltrim($text), '```') => 'markdown_fence',
+			json_last_error() !== JSON_ERROR_NONE => 'invalid_classification_json',
+			$actualKeys !== $expectedKeys => 'wrong_classification_fields',
+			!is_int($decoded['score'] ?? null) => 'score_not_integer',
+			$decoded['score'] < 0 || $decoded['score'] > 10 => 'score_out_of_range',
 			!is_array($decoded['topics'] ?? null) ||
-			!array_is_list($decoded['topics']) ||
-			!is_string($decoded['reason'] ?? null) ||
-			!is_string($decoded['article_summary'] ?? null) ||
-			trim($decoded['article_summary']) === '' ||
+				!array_is_list($decoded['topics']) => 'topics_not_list',
+			!is_string($decoded['reason'] ?? null) => 'reason_not_string',
+			!is_string($decoded['article_summary'] ?? null) => 'article_summary_not_string',
+			trim($decoded['article_summary']) === '' => 'article_summary_empty',
 			!is_array($decoded['interest_matches'] ?? null) ||
-			!array_is_list($decoded['interest_matches']) ||
+				!array_is_list($decoded['interest_matches']) => 'interest_matches_not_list',
 			!array_key_exists('story_match_id', $decoded) ||
-			(!is_null($decoded['story_match_id']) &&
-				(!is_int($decoded['story_match_id']) || $decoded['story_match_id'] < 1)) ||
-			!is_string($decoded['story_label'] ?? null) ||
-			!is_string($decoded['story_summary'] ?? null) ||
+				($decoded['story_match_id'] !== null &&
+					(!is_int($decoded['story_match_id']) || $decoded['story_match_id'] < 1)) => 'invalid_story_match_id',
+			!is_string($decoded['story_label'] ?? null) => 'story_label_not_string',
+			!is_string($decoded['story_summary'] ?? null) => 'story_summary_not_string',
 			!in_array($decoded['coverage_type'] ?? null, [
 				'new_story',
 				'repeat',
 				'analysis',
 				'substantive_update',
-			], true)
-		) {
+			], true) => 'invalid_coverage_type',
+			default => null,
+		};
+
+		if ($validationError !== null) {
+			$details = ['json_error' => json_last_error_msg()];
+			if ($validationError === 'wrong_classification_fields') {
+				$details['missing_fields'] = array_values(array_diff($expectedKeys, $actualKeys));
+				$details['unexpected_field_count'] = count(array_diff($actualKeys, $expectedKeys));
+			}
+			$logInvalidResponse($validationError, $details);
 			return $this->providerFailure(
 				$provider,
 				$providerName,
