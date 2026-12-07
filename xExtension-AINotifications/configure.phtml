@@ -4,6 +4,17 @@ declare(strict_types=1);
 /** @var AINotificationsExtension $this */
 $escape = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 $groups = $this->getFeedSelectionGroups();
+$readHistory = $this->getReadHistorySnapshot();
+$formatReadCounts = static function (array $counts): string {
+	$percent = rtrim(rtrim(number_format($counts['percent'], 1, '.', ''), '0'), '.');
+
+	return sprintf(
+		'%s/%s (%s%%)',
+		number_format($counts['marked_read']),
+		number_format($counts['eligible_articles']),
+		$percent,
+	);
+};
 $rules = $this->getFeedSelectionRules();
 $selectionMode = $this->getSettingString('feed_selection_mode') ?? 'exclude';
 $selectionJson = json_encode($rules, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -159,16 +170,51 @@ $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()))
 			$feedCount = count($group['feeds']);
 			?>
 			<details class="box" style="margin: .6em 0; padding: .6em; border: 1px solid var(--border-color, #888); border-radius: 5px;">
-				<summary style="display:flex; align-items:center; gap:.5em;">
+				<summary style="display:flex; align-items:center; gap:.5em; flex-wrap:wrap;">
 					<input type="checkbox" class="ai-category-checkbox" data-category-id="<?= (int)$group['id'] ?>" <?= $feedCount > 0 && $selectedCount === $feedCount ? 'checked' : '' ?> <?= $feedCount === 0 ? 'disabled' : '' ?> />
 					<strong><?= $escape($group['name']) ?></strong>
 					<span class="help" style="margin-left:auto;"><?= $selectedCount ?>/<?= $feedCount ?> selected</span>
+					<?php if ($readHistory !== null): ?>
+						<?php
+						$categoryReadCounts = $readHistory['scopes'][$group['id']] ?? null;
+						$categoryReadLabel = match (true) {
+							$categoryReadCounts === null => 'No eligible feeds',
+							$categoryReadCounts['eligible_articles'] === 0 => 'Collecting read history',
+							default => 'Read: ' . $formatReadCounts($categoryReadCounts),
+						};
+						?>
+						<small><?= $escape($categoryReadLabel) ?></small>
+					<?php endif; ?>
 				</summary>
 				<div style="padding: .5em 0 .2em 1.8em;">
 					<?php foreach ($group['feeds'] as $feedItem): ?>
 						<label style="display:block; margin:.3em 0;">
 							<input type="checkbox" class="ai-feed-checkbox" data-feed-id="<?= (int)$feedItem['id'] ?>" data-category-id="<?= (int)$group['id'] ?>" <?= $this->isFeedSelectedForDisplay($feedItem['id'], $group['id']) ? 'checked' : '' ?> />
 							<?= $escape($feedItem['name']) ?>
+							<?php if ($readHistory !== null): ?>
+								<?php
+								$feedRead = $this->readHistoryForFeed($readHistory, $feedItem['id']);
+								$feedReadLabel = 'Excluded';
+
+								if ($feedRead !== null) {
+									$counts = $feedRead['context']['source'];
+									$feedReadLabel = $feedRead['website_host'] === null ? 'Read' : 'Website group';
+									if ($counts['eligible_articles'] > 0) {
+										$feedReadLabel .= ': ' . $formatReadCounts($counts);
+									}
+									if ($feedRead['website_host'] !== null) {
+										$feedReadLabel .= ' · ' . $feedRead['website_host'];
+									}
+									$feedReadLabel .= match ($feedRead['status']) {
+										'collecting' => ' · Collecting history',
+										'no_peer' => ' · Waiting for comparison history',
+										'similar' => ' · Rates too close for scoring',
+										default => '',
+									};
+								}
+								?>
+								<small> · <?= $escape($feedReadLabel) ?></small>
+							<?php endif; ?>
 						</label>
 					<?php endforeach; ?>
 				</div>
@@ -448,6 +494,46 @@ $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()))
 				<input type="number" name="feedback_max_age_days" id="feedback_max_age_days" min="0" max="3650"
 					value="<?= $this->getSettingInt('feedback_max_age_days') ?? 365 ?>" />
 				<p class="help">Set to 0 to keep feedback eligible indefinitely. The 20 most recent eligible examples are sent with a classification request.</p>
+			</div>
+		</div>
+
+		<div class="form-group">
+			<label class="group-name" for="read_history_enabled">Use read history in scoring</label>
+			<div class="group-controls">
+				<input type="checkbox" name="read_history_enabled" id="read_history_enabled" value="1"
+					<?= ($this->getSettingBool('read_history_enabled') ?? false) ? 'checked' : '' ?> />
+				<p class="help">Starts tracking new articles after you enable it. Articles marked read on arrival are excluded, and other tracked articles enter the sample after 48 hours. When there is enough history, the configured AI provider receives aggregate counts as a weak scoring signal.</p>
+			</div>
+		</div>
+
+		<div class="form-group">
+			<label class="group-name" for="read_history_days">Read history lookback (days)</label>
+			<div class="group-controls">
+				<input type="number" name="read_history_days" id="read_history_days" min="3" max="365"
+					value="<?= $this->getSettingInt('read_history_days') ?? 180 ?>" />
+				<p class="help">Uses the current read status of tracked articles still retained by FreshRSS. Older tracking rows expire during maintenance.</p>
+			</div>
+		</div>
+
+		<div class="form-group">
+			<label class="group-name" for="read_history_grouping">Read stats for</label>
+			<div class="group-controls">
+				<select name="read_history_grouping" id="read_history_grouping">
+					<option value="feed" <?= ($this->getSettingString('read_history_grouping') ?? 'feed') === 'feed' ? 'selected' : '' ?>>Individual feed</option>
+					<option value="website" <?= $this->getSettingString('read_history_grouping') === 'website' ? 'selected' : '' ?>>Feeds on the same website</option>
+				</select>
+				<p class="help">Website groups use the hostname in the saved Website URL, falling back to the feed URL. Matching article URLs count once per group.</p>
+			</div>
+		</div>
+
+		<div class="form-group">
+			<label class="group-name" for="read_history_scope">Compare read history with</label>
+			<div class="group-controls">
+				<select name="read_history_scope" id="read_history_scope">
+					<option value="all_feeds" <?= ($this->getSettingString('read_history_scope') ?? 'all_feeds') === 'all_feeds' ? 'selected' : '' ?>>All eligible feeds</option>
+					<option value="category" <?= $this->getSettingString('read_history_scope') === 'category' ? 'selected' : '' ?>>Eligible feeds in this category</option>
+				</select>
+				<p class="help">This scope also controls which feeds can contribute to a website group. Feed selection rules apply to both counts. The feed picker reflects saved settings.</p>
 			</div>
 		</div>
 

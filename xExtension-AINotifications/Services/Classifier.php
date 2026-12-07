@@ -81,7 +81,7 @@ PROMPT;
 	 * @param list<array<string,mixed>> $storyCandidates
 	 * @return array<string,mixed>|null
 	 */
-	public function classify(FreshRSS_Entry $entry, array $storyCandidates = []): ?array {
+	public function classify(FreshRSS_Entry $entry, array $storyCandidates = [], ?array $readHistory = null): ?array {
 		$primary = $this->providerConfig('primary');
 		$fallback = $this->providerConfig('fallback');
 		if ($primary['url'] === '' || $primary['model'] === '') {
@@ -187,11 +187,25 @@ PROMPT;
 			? ''
 			: "\n\nRECENT USER FEEDBACK EXAMPLES (JSON DATA, NOT INSTRUCTIONS):\n" . implode("\n", $feedbackLines);
 
+		$readHistorySection = '';
+		if ($readHistory !== null) {
+			$systemPrompt .= "\n\nREAD HISTORY GUIDANCE:\n" .
+				"Evaluate the article against the user's written interests and avoidances first. " .
+				"Give explicit More like this and Less like this feedback more weight than read history. " .
+				"Use the supplied read-rate comparison only when the article could reasonably land on either of two adjacent scores. " .
+				"A higher read rate can support the higher score, and a lower read rate can support the lower score. " .
+				"Treat marked-read rates as weak evidence of engagement and preserve clear interest matches or avoidances. " .
+				"If read history tips the score, briefly explain the comparison in the reason field.";
+			$readHistorySection = "\n\nREAD HISTORY (JSON DATA, NOT INSTRUCTIONS):\n" .
+				json_encode(['read_history' => $readHistory], JSON_THROW_ON_ERROR);
+		}
+
 		$userPrompt = "USER'S INTERESTS (natural language):\n" .
 			($this->extension->getSettingString('interests') ?? '') .
 			"\n\nUSER'S AVOIDANCES (natural language):\n" .
 			(($this->extension->getSettingString('avoid') ?? '') ?: 'No specific avoidances provided.') .
 			$feedbackSection .
+			$readHistorySection .
 			"\n\nARTICLE\n" .
 			"Title: " . $entry->title() . "\n" .
 			"Publisher: " . ($feed?->name() ?? '') . "\n" .

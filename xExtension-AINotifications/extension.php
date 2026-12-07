@@ -16,6 +16,7 @@ final class AINotificationsExtension extends Minz_Extension {
 	private const DEFAULT_BATCH_SIZE = 5;
 	private const DEFAULT_MAX_QUEUE_SIZE = 100;
 	private const DEFAULT_FEEDBACK_MAX_AGE_DAYS = 365;
+	private const DEFAULT_READ_HISTORY_DAYS = 180;
 	private const TAG_PREFIX = 'AI: ';
 	private bool $processingQueue = false;
 	private static int $jobsClaimedThisRequest = 0;
@@ -35,7 +36,7 @@ final class AINotificationsExtension extends Minz_Extension {
 		'min_percent' => [0, 100],
 		'boost' => [0, 10],
 	];
-	private const DB_SCHEMA_VERSION = 11;
+	private const DB_SCHEMA_VERSION = 12;
 
 	/** @var array<string,mixed>|null */
 	private ?array $settingsCache = null;
@@ -85,7 +86,9 @@ final class AINotificationsExtension extends Minz_Extension {
 		}
 
 		$this->registerHook(Minz_HookType::EntryBeforeAdd, $this->queueArticle(...), 10);
+		$this->registerHook(Minz_HookType::EntryBeforeAdd, $this->trackReadHistoryArticle(...), 20);
 		$this->registerHook(Minz_HookType::EntryBeforeUpdate, $this->queueUpdatedArticle(...), 10);
+		$this->registerHook(Minz_HookType::FreshrssUserMaintenance, $this->pruneReadHistory(...));
 		$this->registerHook(Minz_HookType::FreshrssUserMaintenance, $this->processQueue(...));
 		$this->registerHook(Minz_HookType::FeedsAfterActualize, $this->afterFeedsActualize(...));
 		Minz_View::appendScript($this->getFileUrl('feed-selection.js'));
@@ -327,6 +330,17 @@ final class AINotificationsExtension extends Minz_Extension {
 				'max_content_length' => $maxContentLength,
 				'max_article_age_hours' => $maxArticleAgeHours,
 				'feedback_max_age_days' => $feedbackMaxAgeDays,
+				'read_history_enabled' => Minz_Request::paramBoolean('read_history_enabled'),
+				'read_history_days' => max(
+					3,
+					min(365, Minz_Request::paramIntNull('read_history_days') ?? self::DEFAULT_READ_HISTORY_DAYS)
+				),
+				'read_history_scope' => Minz_Request::paramString('read_history_scope', plaintext: true) === 'category'
+					? 'category'
+					: 'all_feeds',
+				'read_history_grouping' => Minz_Request::paramString('read_history_grouping', plaintext: true) === 'website'
+					? 'website'
+					: 'feed',
 				'batch_size' => $batchSize,
 				'max_queue_size' => $maxQueueSize,
 				'enable_tags' => Minz_Request::paramBoolean('enable_tags'),
@@ -581,6 +595,10 @@ final class AINotificationsExtension extends Minz_Extension {
 			'max_content_length' => self::DEFAULT_MAX_CONTENT_LENGTH,
 			'max_article_age_hours' => self::DEFAULT_MAX_ARTICLE_AGE_HOURS,
 			'feedback_max_age_days' => self::DEFAULT_FEEDBACK_MAX_AGE_DAYS,
+			'read_history_enabled' => false,
+			'read_history_days' => self::DEFAULT_READ_HISTORY_DAYS,
+			'read_history_scope' => 'all_feeds',
+			'read_history_grouping' => 'feed',
 			'batch_size' => self::DEFAULT_BATCH_SIZE,
 			'timeout' => self::DEFAULT_TIMEOUT,
 			'max_queue_size' => self::DEFAULT_MAX_QUEUE_SIZE,
@@ -731,6 +749,175 @@ final class AINotificationsExtension extends Minz_Extension {
 		$selected = $this->feedIsSelected($feedId, $categoryId);
 		$mode = $this->getSettingString('feed_selection_mode') ?? 'exclude';
 		return $mode === 'include' ? $selected : !$selected;
+	}
+
+	private function readHistoryLookbackDays(): int {
+		return max(3, min(365, $this->getSettingInt('read_history_days') ?? self::DEFAULT_READ_HISTORY_DAYS));
+	}
+
+	public function trackReadHistoryArticle(FreshRSS_Entry $entry): FreshRSS_Entry {
+		if (!$this->schemaReady || !($this->getSettingBool('read_history_enabled') ?? false)) {
+			return $entry;
+		}
+
+		try {
+			$feed = $entry->feed();
+			if ($feed !== null && $this->shouldProcessFeed($feed->id(), $feed->categoryId())) {
+				(new AINotificationsDatabase())->recordReadHistoryArticle($entry);
+			}
+		} catch (Throwable $e) {
+			Minz_Log::warning('AI Notifications could not track read history: ' . $e->getMessage());
+		}
+
+		return $entry;
+	}
+
+	public function pruneReadHistory(): void {
+		if (!$this->schemaReady) {
+			return;
+		}
+
+		try {
+			(new AINotificationsDatabase())->pruneReadHistory(time() - $this->readHistoryLookbackDays() * 86400);
+		} catch (Throwable $e) {
+			Minz_Log::warning('AI Notifications could not prune read history: ' . $e->getMessage());
+		}
+	}
+
+	private function readHistoryWebsiteHost(FreshRSS_Feed $feed): ?string {
+		foreach ([$feed->website(), $feed->url(includeCredentials: false)] as $url) {
+			$host = parse_url(htmlspecialchars_decode($url, ENT_QUOTES), PHP_URL_HOST);
+			if (!is_string($host) || $host === '') {
+				continue;
+			}
+
+			$host = strtolower(rtrim($host, '.'));
+			if (str_starts_with($host, 'www.')) {
+				$host = substr($host, 4);
+			}
+			if ($host !== '') {
+				return $host;
+			}
+		}
+
+		return null;
+	}
+
+	private static function readHistoryPercent(int $read, int $total): float {
+		return $total > 0 ? 100.0 * $read / $total : 0.0;
+	}
+
+	/** @return array<string,mixed>|null */
+	public function getReadHistorySnapshot(): ?array {
+		if (!$this->schemaReady || !($this->getSettingBool('read_history_enabled') ?? false)) {
+			return null;
+		}
+
+		try {
+			$lookbackDays = $this->readHistoryLookbackDays();
+			$groupByWebsite = $this->getSettingString('read_history_grouping') === 'website';
+			$comparisonScope = $this->getSettingString('read_history_scope') === 'category'
+				? 'category'
+				: 'all_feeds';
+			$emptyScope = ['marked_read' => 0, 'eligible_articles' => 0, 'sources' => []];
+			$scopes = ['all' => $emptyScope];
+			$feeds = [];
+
+			foreach (FreshRSS_Factory::createCategoryDao()->listSortedCategories(prePopulateFeeds: true) as $category) {
+				$categoryId = $category->id();
+				foreach ($category->feeds() as $feed) {
+					$feedId = $feed->id();
+					if (!$this->shouldProcessFeed($feedId, $categoryId)) {
+						continue;
+					}
+
+					$websiteHost = $groupByWebsite ? $this->readHistoryWebsiteHost($feed) : null;
+					$feeds[$feedId] = [
+						'feed_id' => $feedId,
+						'category_id' => $categoryId,
+						'source_key' => $websiteHost === null ? 'feed:' . $feedId : 'website:' . $websiteHost,
+						'website_host' => $websiteHost,
+					];
+					$scopes[$categoryId] ??= $emptyScope;
+				}
+			}
+
+			$now = time();
+			$rows = (new AINotificationsDatabase())->readHistoryCounts(
+				array_values($feeds),
+				$now - $lookbackDays * 86400,
+				$now - 48 * 3600,
+			);
+			foreach ($rows as $row) {
+				$scopeKey = $row['category_id'] === null ? 'all' : (int)$row['category_id'];
+				$read = (int)$row['marked_read'];
+				$total = (int)$row['eligible_articles'];
+				$scopes[$scopeKey]['sources'][$row['source_key']] = [
+					'marked_read' => $read,
+					'eligible_articles' => $total,
+					'percent' => self::readHistoryPercent($read, $total),
+				];
+				$scopes[$scopeKey]['marked_read'] += $read;
+				$scopes[$scopeKey]['eligible_articles'] += $total;
+			}
+
+			foreach ($scopes as &$scope) {
+				$scope['percent'] = self::readHistoryPercent($scope['marked_read'], $scope['eligible_articles']);
+			}
+			unset($scope);
+
+			return [
+				'lookback_days' => $lookbackDays,
+				'comparison_scope' => $comparisonScope,
+				'feeds' => $feeds,
+				'scopes' => $scopes,
+			];
+		} catch (Throwable $e) {
+			Minz_Log::warning('AI Notifications could not load read history: ' . $e->getMessage());
+			return null;
+		}
+	}
+
+	/** @return array<string,mixed>|null */
+	public function readHistoryForFeed(array $history, int $feedId): ?array {
+		$feed = $history['feeds'][$feedId] ?? null;
+		if ($feed === null) {
+			return null;
+		}
+
+		$comparisonScope = $history['comparison_scope'];
+		$scopeKey = $comparisonScope === 'category' ? $feed['category_id'] : 'all';
+		$scope = $history['scopes'][$scopeKey];
+		$source = $scope['sources'][$feed['source_key']] ?? [
+			'marked_read' => 0,
+			'eligible_articles' => 0,
+			'percent' => 0.0,
+		];
+		$source['scope'] = $feed['website_host'] === null ? 'feed' : 'website_group';
+
+		$comparison = [
+			'scope' => $comparisonScope,
+			'marked_read' => $scope['marked_read'],
+			'eligible_articles' => $scope['eligible_articles'],
+			'percent' => $scope['percent'],
+		];
+		$gap = round(abs($source['percent'] - $comparison['percent']), 8);
+		$status = match (true) {
+			$source['eligible_articles'] < 20 || $comparison['eligible_articles'] < 50 => 'collecting',
+			count($scope['sources']) < 2 => 'no_peer',
+			$gap < 10.0 => 'similar',
+			default => 'ready',
+		};
+
+		return [
+			'website_host' => $feed['website_host'],
+			'status' => $status,
+			'context' => [
+				'lookback_days' => $history['lookback_days'],
+				'source' => $source,
+				'comparison' => $comparison,
+			],
+		];
 	}
 
 	private function trendPublisherPoolSize(int $categoryId, bool $categoryScoped): int {
@@ -1000,6 +1187,7 @@ final class AINotificationsExtension extends Minz_Extension {
 					return;
 				}
 				self::$jobsClaimedThisRequest += count($jobs);
+				$readHistory = $this->getReadHistorySnapshot();
 
 				foreach ($jobs as $jobIndex => $job) {
 					try {
@@ -1039,7 +1227,11 @@ final class AINotificationsExtension extends Minz_Extension {
 							)
 							: [];
 
-						$result = $classifier->classify($entry, $storyCandidates);
+						$feedReadHistory = $readHistory === null ? null : $this->readHistoryForFeed($readHistory, $feedId);
+						$readHistoryContext = ($feedReadHistory['status'] ?? null) === 'ready'
+							? $feedReadHistory['context']
+							: null;
+						$result = $classifier->classify($entry, $storyCandidates, $readHistoryContext);
 						if ($result === null) {
 							$failure = $classifier->getLastFailure();
 

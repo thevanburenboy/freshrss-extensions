@@ -76,6 +76,17 @@ final class AINotificationsDatabase extends Minz_ModelPdo {
 				alert_claimed_until TIMESTAMPTZ NULL
 			)
 			SQL,
+			<<<'SQL'
+			CREATE TABLE IF NOT EXISTS `_ai_notifications_read_history` (
+				feed_id INTEGER NOT NULL,
+				guid TEXT NOT NULL,
+				first_seen_at BIGINT NOT NULL,
+				auto_read_at_import SMALLINT NOT NULL CHECK (auto_read_at_import IN (0, 1)),
+				article_url_key CHAR(64) NOT NULL,
+				PRIMARY KEY (feed_id, guid)
+			)
+			SQL,
+			'CREATE INDEX IF NOT EXISTS `_ai_read_history_seen_idx` ON `_ai_notifications_read_history` (first_seen_at)',
 		];
 
 		foreach ($sql as $statement) {
@@ -511,6 +522,87 @@ private function decodeSetting(string $value): mixed {
 		$statement->execute($params);
 
 		return $statement->rowCount();
+	}
+
+	public function recordReadHistoryArticle(FreshRSS_Entry $entry): void {
+		// Match the GUID normalization used by FreshRSS_EntryDAO::addEntry().
+		$guid = safe_ascii(substr($entry->guid(), 0, 767));
+		if ($guid === '') {
+			return;
+		}
+
+		$sql = <<<'SQL'
+			INSERT INTO `_ai_notifications_read_history`
+				(feed_id, guid, first_seen_at, auto_read_at_import, article_url_key)
+			VALUES (:feed_id, :guid, :first_seen_at, :auto_read, :article_url_key)
+			ON CONFLICT (feed_id, guid) DO NOTHING
+			SQL;
+		$statement = $this->pdo->prepare($sql);
+		if ($statement === false || !$statement->execute([
+			':feed_id' => $entry->feedId(),
+			':guid' => $guid,
+			':first_seen_at' => time(),
+			':auto_read' => $entry->isRead() === true ? 1 : 0,
+			':article_url_key' => self::articleUrlKey($entry),
+		])) {
+			throw new RuntimeException('Could not record the article for read history.');
+		}
+	}
+
+	public function pruneReadHistory(int $oldest): void {
+		$statement = $this->pdo->prepare(
+			'DELETE FROM `_ai_notifications_read_history` WHERE first_seen_at < :oldest'
+		);
+		if ($statement === false || !$statement->execute([':oldest' => $oldest])) {
+			throw new RuntimeException('Could not prune expired read history.');
+		}
+	}
+
+	/**
+	 * A null category_id identifies the all-feeds aggregate for that source.
+	 *
+	 * @param list<array{feed_id:int,category_id:int,source_key:string,website_host:?string}> $feeds
+	 * @return list<array<string,mixed>>
+	 */
+	public function readHistoryCounts(array $feeds, int $oldest, int $newest): array {
+		if ($feeds === []) {
+			return [];
+		}
+
+		$sql = <<<'SQL'
+			WITH samples AS (
+				SELECT f.category_id, f.source_key,
+					CASE WHEN f.website_host IS NULL THEN h.guid
+						ELSE CAST(h.article_url_key AS text) END AS article_key,
+					e.is_read
+				FROM jsonb_to_recordset(CAST(:feeds AS jsonb))
+					AS f(feed_id integer, category_id integer, source_key text, website_host text)
+				JOIN `_ai_notifications_read_history` h ON h.feed_id = f.feed_id
+				JOIN `_entry` e ON e.id_feed = h.feed_id AND e.guid = h.guid
+				WHERE h.auto_read_at_import = 0
+					AND h.first_seen_at >= :oldest AND h.first_seen_at <= :newest
+			), unique_articles AS (
+				SELECT category_id, source_key, article_key, MAX(is_read) AS is_read
+				FROM samples
+				GROUP BY GROUPING SETS (
+					(category_id, source_key, article_key),
+					(source_key, article_key)
+				)
+			)
+			SELECT category_id, source_key, COUNT(*) AS eligible_articles, SUM(is_read) AS marked_read
+			FROM unique_articles
+			GROUP BY category_id, source_key
+			SQL;
+		$statement = $this->pdo->prepare($sql);
+		if ($statement === false || !$statement->execute([
+			':feeds' => json_encode($feeds, JSON_THROW_ON_ERROR),
+			':oldest' => $oldest,
+			':newest' => $newest,
+		])) {
+			throw new RuntimeException('Could not calculate read-history counts.');
+		}
+
+		return $statement->fetchAll(PDO::FETCH_ASSOC);
 	}
 
 	public static function articleUrlKey(FreshRSS_Entry $entry): string {
