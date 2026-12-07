@@ -208,6 +208,7 @@ final class AINotificationsExtension extends Minz_Extension {
 			$systemPrompt = trim(Minz_Request::paramString('system_prompt', plaintext: true));
 			$threshold = max(0, min(10, Minz_Request::paramInt('threshold')));
 			$ignoreAutoRead = Minz_Request::paramBoolean('ignore_auto_read');
+			$suppressReadNotifications = Minz_Request::paramBoolean('suppress_read_notifications');
 			$suppressDuplicateNotifications = Minz_Request::paramBoolean('suppress_duplicate_notifications');
 			$trendBoostEnabled = Minz_Request::paramBoolean('trend_boost_enabled');
 			$trendTierSettings = [];
@@ -316,6 +317,7 @@ final class AINotificationsExtension extends Minz_Extension {
 				'avoid' => $avoid,
 				'threshold' => $threshold,
 				'ignore_auto_read' => $ignoreAutoRead,
+				'suppress_read_notifications' => $suppressReadNotifications,
 				'suppress_duplicate_notifications' => $suppressDuplicateNotifications,
 				'trend_boost_enabled' => $trendBoostEnabled,
 				'repetition_filter_enabled' => $repetitionFilterEnabled,
@@ -557,6 +559,7 @@ final class AINotificationsExtension extends Minz_Extension {
 			'system_prompt' => '',
 			'threshold' => 8,
 			'ignore_auto_read' => true,
+			'suppress_read_notifications' => true,
 			'suppress_duplicate_notifications' => true,
 			'trend_boost_enabled' => true,
 			'trend_tier_1_min_publishers' => self::DEFAULT_TREND_TIERS[1]['min_publishers'],
@@ -815,6 +818,25 @@ final class AINotificationsExtension extends Minz_Extension {
 			$entry->isRead() === true;
 	}
 
+	private function readDeliverySuppressionReason(
+		FreshRSS_EntryDAO $entryDao,
+		FreshRSS_Entry $entry
+	): ?string {
+		if (!($this->getSettingBool('suppress_read_notifications') ?? true)) {
+			return null;
+		}
+
+		$currentEntry = $entryDao->searchById($entry->id());
+		if ($currentEntry === null) {
+			return 'article_unavailable';
+		}
+
+		$isRead = $currentEntry->isRead();
+		$entry->_isRead($isRead);
+
+		return $isRead === true ? 'already_read' : null;
+	}
+
 	private function storyLookbackHours(): int {
 		return max(1, min(48, $this->getSettingInt('story_lookback_hours') ?? 4));
 	}
@@ -873,7 +895,7 @@ final class AINotificationsExtension extends Minz_Extension {
 			}
 
 			$isUpdate = $storedHash !== null;
-			if (!$isUpdate && $this->shouldIgnoreAutoRead($entry)) {
+			if ($this->shouldIgnoreAutoRead($entry)) {
 				return $entry;
 			}
 			if ($isUpdate && !$this->shouldReprocessUpdatedArticle()) {
@@ -992,14 +1014,6 @@ final class AINotificationsExtension extends Minz_Extension {
 							continue;
 						}
 
-						if (!$isUpdate && $this->shouldIgnoreAutoRead($entry)) {
-							$db->skip(
-								(int)$job['id'],
-								'Article is marked read in FreshRSS and AutoRead exclusion is enabled.'
-							);
-							continue;
-						}
-
 						$feed = $feedDao->searchById($feedId);
 						if ($feed === null || !$this->shouldProcessFeed($feedId, $feed->categoryId())) {
 							$db->skip((int)$job['id'], 'Feed is excluded by the current AI Notifications feed-selection rules.');
@@ -1107,9 +1121,7 @@ final class AINotificationsExtension extends Minz_Extension {
 
 						$feedCategoryId = $feed->categoryId();
 						$publisherKey = AINotificationsDatabase::publisherKey($feed);
-						$trendEligible =
-							!$this->shouldIgnoreAutoRead($entry) &&
-							!$suppressDuplicateNotifications;
+						$trendEligible = !$suppressDuplicateNotifications;
 
 						$categoryScoped = $this->getSettingBool('trend_category_scope') ?? false;
 
@@ -1167,7 +1179,14 @@ final class AINotificationsExtension extends Minz_Extension {
 							: ($semanticSuppressed ? 'repetitive_story' : '');
 
 						$this->applyClassification($entry, $result);
-						if (!$entryDao->updateEntry($entry->toArray())) {
+						$entryValues = $entry->toArray();
+
+						// Preserve user changes made while the classifier was running.
+						$entryValues['is_read'] = null;
+						$entryValues['is_favorite'] = null;
+						$entryValues['lastUserModified'] = null;
+
+						if (!$entryDao->updateEntry($entryValues)) {
 							$db->retry((int)$job['id'], (int)$job['attempts'], 'FreshRSS could not save the article classification.');
 							continue;
 						}
@@ -1194,11 +1213,27 @@ final class AINotificationsExtension extends Minz_Extension {
 							);
 						}
 
-						$storyAlertClaimed = false;
+						$ntfyIgnoresUpdates = $this->getSettingBool('ntfy_ignore_updated') ?? false;
+						$webhookIgnoresUpdates = $this->getSettingBool('webhook_ignore_updated') ?? true;
 
+						$ntfyHandlesArticle = ($this->getSettingBool('ntfy_enabled') ?? false) &&
+							(!$isUpdate || !$ntfyIgnoresUpdates);
+						$sendNtfy = $ntfyHandlesArticle && $aboveThreshold;
+						$deleteNtfy = $ntfyHandlesArticle && $isUpdate && !$aboveThreshold &&
+							$previousDecision === 'notify';
+						$sendWebhook = ($this->getSettingBool('webhook_enabled') ?? false) &&
+							($isUpdate ? !$webhookIgnoresUpdates : $aboveThreshold);
+
+						$readSuppressionReason = null;
+						if (!$urlSuppressed && !$semanticSuppressed && ($sendNtfy || $sendWebhook)) {
+							$readSuppressionReason = $this->readDeliverySuppressionReason($entryDao, $entry);
+						}
+
+						$storyAlertClaimed = false;
 						if (
 							!$urlSuppressed &&
 							!$semanticSuppressed &&
+							$readSuppressionReason === null &&
 							!$isUpdate &&
 							$aboveThreshold &&
 							$result['coverage_type'] === 'repeat'
@@ -1217,27 +1252,26 @@ final class AINotificationsExtension extends Minz_Extension {
 						$ntfyDelivered = false;
 						$webhookDelivered = false;
 
-						$ntfyIgnoresUpdates = $this->getSettingBool('ntfy_ignore_updated') ?? false;
-						$webhookIgnoresUpdates = $this->getSettingBool('webhook_ignore_updated') ?? true;
-
-						if (!$deliverySuppressed && (!$isUpdate || !$ntfyIgnoresUpdates)) {
-							if ($aboveThreshold) {
-								$ntfyDelivered = (new AINotificationsNtfy($this))->send($entry);
-							} elseif ($isUpdate && $previousDecision === 'notify') {
-								(new AINotificationsNtfy($this))->delete($entry);
-							}
+						if (!$deliverySuppressed && $sendNtfy && $readSuppressionReason === null) {
+							$ntfyDelivered = (new AINotificationsNtfy($this))->send($entry);
+						} elseif (!$deliverySuppressed && $deleteNtfy) {
+							(new AINotificationsNtfy($this))->delete($entry);
 						}
 
-						if (
-							!$deliverySuppressed &&
-							((!$isUpdate && $aboveThreshold) || ($isUpdate && !$webhookIgnoresUpdates))
-						) {
-							$webhookDelivered = (new AINotificationsWebhook($this))->send(
-								$entry,
-								$result,
-								$threshold,
-								$isUpdate
-							);
+						if (!$deliverySuppressed && $sendWebhook && $readSuppressionReason === null) {
+							// The article may have been marked read during the ntfy request.
+							if ($sendNtfy || $deleteNtfy) {
+								$readSuppressionReason = $this->readDeliverySuppressionReason($entryDao, $entry);
+							}
+
+							if ($readSuppressionReason === null) {
+								$webhookDelivered = (new AINotificationsWebhook($this))->send(
+									$entry,
+									$result,
+									$threshold,
+									$isUpdate
+								);
+							}
 						}
 
 						$alertDelivered = $aboveThreshold && ($ntfyDelivered || $webhookDelivered);
@@ -1247,6 +1281,11 @@ final class AINotificationsExtension extends Minz_Extension {
 						} elseif ($storyAlertClaimed) {
 							$db->completeStoryAlert($storyId, false);
 						}
+
+						if ($readSuppressionReason !== null && !$ntfyDelivered) {
+							$db->setResultSuppressionReason($feedId, (string)$job['guid'], $readSuppressionReason);
+						}
+
 					} catch (Throwable $e) {
 						$db->retry((int)$job['id'], (int)$job['attempts'], $e->getMessage());
 					}

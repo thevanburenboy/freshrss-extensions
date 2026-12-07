@@ -420,7 +420,16 @@ $configureUrl = _url('extension', 'configure', 'e', urlencode($this->getName()))
 			<div class="group-controls">
 				<input type="checkbox" name="ignore_auto_read" id="ignore_auto_read" value="1"
 					<?= ($this->getSettingBool('ignore_auto_read') ?? true) ? 'checked' : '' ?> />
-				<p class="help">When enabled, articles already marked read before their first classification are not queued or sent to the model.</p>
+				<p class="help">Skips queueing articles that are already marked read when first seen by the extension.</p>
+			</div>
+		</div>
+
+		<div class="form-group">
+			<label class="group-name" for="suppress_read_notifications">Suppress notifications for read articles</label>
+			<div class="group-controls">
+				<input type="checkbox" name="suppress_read_notifications" id="suppress_read_notifications" value="1"
+					<?= ($this->getSettingBool('suppress_read_notifications') ?? true) ? 'checked' : '' ?> />
+				<p class="help">Queued articles are still classified and saved. If an article is marked read when delivery is attempted, ntfy and webhook delivery are suppressed.</p>
 			</div>
 		</div>
 
