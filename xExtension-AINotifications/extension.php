@@ -1240,7 +1240,6 @@ final class AINotificationsExtension extends Minz_Extension {
 						$storyCandidates = $storyAwarenessEnabled
 							? $db->listActiveStoryClusters(
 								$storyLookbackHours,
-								20,
 								$feedId,
 								(string)$job['guid'],
 								$repetitionFilterEnabled ? $articleHistoryLimit : 0

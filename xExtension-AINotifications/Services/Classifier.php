@@ -216,7 +216,7 @@ PROMPT;
 		$this->lastFailure = null;
 
 		$storyContext = [];
-		foreach (array_slice($storyCandidates, 0, 20) as $candidate) {
+		foreach ($storyCandidates as $candidate) {
 			$recentArticles = [];
 			foreach ($candidate['recent_articles'] ?? [] as $article) {
 				$recentArticles[] = [

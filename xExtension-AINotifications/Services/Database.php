@@ -869,13 +869,11 @@ private function decodeSetting(string $value): mixed {
 	/** @return list<array<string,mixed>> */
 	public function listActiveStoryClusters(
 		int $lookbackHours,
-		int $limit = 30,
 		?int $excludeFeedId = null,
 		?string $excludeGuid = null,
 		int $articleHistoryLimit = 10
 	): array {
 		$lookbackHours = max(1, min(48, $lookbackHours));
-		$limit = max(1, min(30, $limit));
 		$articleHistoryLimit = max(0, min(50, $articleHistoryLimit));
 
 		$sql = <<<SQL
@@ -883,7 +881,6 @@ private function decodeSetting(string $value): mixed {
 			FROM `_ai_notifications_story_clusters`
 			WHERE last_activity_at >= CURRENT_TIMESTAMP - INTERVAL '{$lookbackHours} hours'
 			ORDER BY last_activity_at DESC, id DESC
-			LIMIT {$limit}
 			SQL;
 
 		$statement = $this->pdo->query($sql);
