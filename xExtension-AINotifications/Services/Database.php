@@ -371,6 +371,62 @@ private function decodeSetting(string $value): mixed {
 	}
 }
 
+	/** Space request starts across refresh workers for the current FreshRSS user. */
+	public function waitForClassificationRequestSlot(int $requestsPerMinute): void {
+		$intervalMs = (int)ceil(60_000 / $requestsPerMinute);
+		$params = [':interval_ms' => $intervalMs];
+
+		$claim = $this->pdo->prepare(<<<'SQL'
+			INSERT INTO `_ai_notifications_settings` AS pacing (setting_key, setting_value)
+			VALUES ('__meta_last_classification_request_ms',
+				CEIL(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint::text)
+			ON CONFLICT (setting_key) DO UPDATE
+			SET setting_value = CEIL(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint::text
+			WHERE pacing.setting_value::bigint + CAST(:interval_ms AS BIGINT)
+				<= FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
+			RETURNING setting_value
+			SQL);
+
+		$wait = $this->pdo->prepare(<<<'SQL'
+			SELECT GREATEST(
+				1,
+				setting_value::bigint + CAST(:interval_ms AS BIGINT)
+					- FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::bigint
+			)
+			FROM `_ai_notifications_settings`
+			WHERE setting_key = '__meta_last_classification_request_ms'
+			SQL);
+
+		if ($claim === false || $wait === false) {
+			throw new RuntimeException('Could not prepare AI Notifications request pacing.');
+		}
+
+		while (true) {
+			if (!$claim->execute($params)) {
+				throw new RuntimeException('Could not claim an AI Notifications request slot.');
+			}
+			$claimed = $claim->fetchColumn() !== false;
+			$claim->closeCursor();
+
+			if ($claimed) {
+				return;
+			}
+
+			if (!$wait->execute($params)) {
+				throw new RuntimeException('Could not read the AI Notifications request interval.');
+			}
+			$waitMs = $wait->fetchColumn();
+			$wait->closeCursor();
+
+			if ($waitMs === false) {
+				throw new RuntimeException('Could not find the AI Notifications pacing timestamp.');
+			}
+
+			$waitMs = (int)$waitMs;
+			time_nanosleep(intdiv($waitMs, 1000), ($waitMs % 1000) * 1_000_000);
+		}
+	}
+
 	public function enqueue(int $feedId, string $guid, bool $isUpdate = false, ?int $publishedAt = null): void {
 		$statement = $this->pdo->prepare(<<<'SQL'
 			INSERT INTO `_ai_notifications_queue` AS queue_row (feed_id, guid, is_update, published_at)

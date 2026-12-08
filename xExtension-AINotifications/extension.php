@@ -349,6 +349,12 @@ final class AINotificationsExtension extends Minz_Extension {
 					? 'website'
 					: 'feed',
 				'batch_size' => $batchSize,
+				'classification_requests_per_minute' => max(
+					0,
+					Minz_Request::paramIntNull('classification_requests_per_minute')
+						?? $this->getSettingInt('classification_requests_per_minute')
+						?? 0
+				),
 				'max_queue_size' => $maxQueueSize,
 				'enable_tags' => Minz_Request::paramBoolean('enable_tags'),
 				'feed_selection_mode' => Minz_Request::paramString('feed_selection_mode', plaintext: true) === 'include'
@@ -622,6 +628,7 @@ final class AINotificationsExtension extends Minz_Extension {
 			'read_history_scope' => 'all_feeds',
 			'read_history_grouping' => 'feed',
 			'batch_size' => self::DEFAULT_BATCH_SIZE,
+			'classification_requests_per_minute' => 0,
 			'max_queue_size' => self::DEFAULT_MAX_QUEUE_SIZE,
 			'enable_tags' => true,
 			'feed_selection_mode' => 'exclude',

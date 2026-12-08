@@ -580,6 +580,16 @@ $defaultHints = array_diff_key($defaults, [
 		</div>
 
 		<div class="form-group">
+			<label class="group-name" for="classification_requests_per_minute">Classification requests per minute</label>
+			<div class="group-controls">
+				<input type="number" name="classification_requests_per_minute"
+					id="classification_requests_per_minute" min="0" step="1"
+					value="<?= $this->getSettingInt('classification_requests_per_minute') ?? 0 ?>" />
+				<p class="help">Spaces automated AI requests evenly, including retries and fallback calls. At 3, requests start at least 20 seconds apart. Use 0 to disable pacing.</p>
+			</div>
+		</div>
+
+		<div class="form-group">
 			<label class="group-name" for="batch_size">Maximum articles per FreshRSS run</label>
 			<div class="group-controls">
 				<input type="number" name="batch_size" id="batch_size" min="1" max="20"

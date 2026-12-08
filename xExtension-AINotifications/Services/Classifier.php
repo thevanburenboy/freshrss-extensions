@@ -376,7 +376,7 @@ PROMPT;
 			'article_summary (one to four concise sentences, distinct from reason), coverage_reason (empty string). ' .
 			'Do not add markdown.',
 			'This is a test article about a local library closing for routine maintenance.',
-			true
+			paceClassification: false
 		);
 
 		return [
@@ -420,7 +420,8 @@ PROMPT;
 		string $providerName,
 		string $systemPrompt,
 		string $userPrompt,
-		bool $requireClassification = true
+		bool $requireClassification = true,
+		bool $paceClassification = true
 	): array {
 		$request = json_encode([
 			'model' => $provider['model'],
@@ -464,6 +465,11 @@ PROMPT;
 			$headers[] = 'Authorization: Bearer ' . $provider['key'];
 		}
 
+		$requestsPerMinute = $paceClassification
+			? ($this->extension->getSettingInt('classification_requests_per_minute') ?? 0)
+			: 0;
+		$pacingDatabase = $requestsPerMinute > 0 ? new AINotificationsDatabase() : null;
+
 		$response = [];
 		for ($attempt = 0; $attempt < 3; ++$attempt) {
 			if ($attempt > 0) {
@@ -473,6 +479,8 @@ PROMPT;
 				}
 				sleep(1 << ($attempt - 1)); // Wait 1s, then 2s.
 			}
+
+			$pacingDatabase?->waitForClassificationRequestSlot($requestsPerMinute);
 
 			$response = FreshRSS_http_Util::httpGet($requestUrl, null, 'json', [], [
 				CURLOPT_POST => true,
