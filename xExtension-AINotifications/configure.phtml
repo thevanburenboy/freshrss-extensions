@@ -204,8 +204,8 @@ $defaultHints = array_diff_key($defaults, [
 				</summary>
 				<div style="padding: .5em 0 .2em 1.8em;">
 					<?php foreach ($group['feeds'] as $feedItem): ?>
-						<div style="display:flex; flex-direction:column; align-items:flex-start; margin-block:.55em;">
-							<label style="min-height:24px; padding:0;">
+						<div class="ai-feed-row">
+							<label class="ai-feed-main">
 							<input type="checkbox" class="ai-feed-checkbox" data-feed-id="<?= (int)$feedItem['id'] ?>" data-category-id="<?= (int)$group['id'] ?>" <?= $this->isFeedSelectedForDisplay($feedItem['id'], $group['id']) ? 'checked' : '' ?> />
 							<?= $escape($feedItem['name']) ?>
 							<?php if ($readHistory !== null): ?>
@@ -233,13 +233,12 @@ $defaultHints = array_diff_key($defaults, [
 								<small> · <?= $escape($feedReadLabel) ?></small>
 							<?php endif; ?>
 						</label>
-						<label style="display:inline-flex; align-items:center; gap:.35em; margin-inline-start:1.5rem;
-							min-height:24px; padding:0; font-size:.9em; font-style:italic;">
+						<label class="ai-feed-notify-option">
 							<input type="checkbox" class="ai-always-notify-checkbox"
 								data-feed-id="<?= (int)$feedItem['id'] ?>"
 								aria-label="Always notify for this feed, <?= $escape($feedItem['name']) ?>"
 								<?= !empty($rules['always_notify'][$feedItem['id']]) ? 'checked' : '' ?> />
-							Always notify for this feed
+							<small><em>Always notify for this feed</em></small>
 						</label>
 					</div>
 					<?php endforeach; ?>

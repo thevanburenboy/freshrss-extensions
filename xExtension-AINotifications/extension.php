@@ -91,6 +91,7 @@ final class AINotificationsExtension extends Minz_Extension {
 		$this->registerHook(Minz_HookType::FreshrssUserMaintenance, $this->pruneReadHistory(...));
 		$this->registerHook(Minz_HookType::FreshrssUserMaintenance, $this->processQueue(...));
 		$this->registerHook(Minz_HookType::FeedsAfterActualize, $this->afterFeedsActualize(...));
+		Minz_View::appendStyle($this->getFileUrl('feed-selection.css'));
 		Minz_View::appendScript($this->getFileUrl('feed-selection.js'));
 	}
 

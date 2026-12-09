@@ -1,0 +1,29 @@
+#ai-feed-selection .ai-feed-row {
+	margin-block: .55em;
+}
+
+#ai-feed-selection .ai-feed-main,
+#ai-feed-selection .ai-feed-notify-option {
+	min-height: 24px;
+	padding: 0;
+}
+
+#ai-feed-selection .ai-feed-main {
+	display: block;
+}
+
+#ai-feed-selection .ai-feed-notify-option {
+	display: flex;
+	align-items: center;
+	gap: .35em;
+	margin-inline-start: 1.5rem;
+	width: fit-content;
+}
+
+#ai-feed-selection .ai-feed-notify-option > small {
+	font-size: .9em;
+}
+
+#ai-feed-selection .ai-feed-notify-option em {
+	font-style: italic;
+}
