@@ -1121,7 +1121,7 @@ private function decodeSetting(string $value): mixed {
 	public function saveResult(
 		FreshRSS_Entry $entry,
 		array $result,
-		int $threshold,
+		string $decision,
 		bool $isDuplicate,
 		int $storyId,
 		bool $trendEligible,
@@ -1131,7 +1131,6 @@ private function decodeSetting(string $value): mixed {
 	): void {
 		$contentHash = self::contentHash($entry);
 		$articleUrlKey = self::articleUrlKey($entry);
-		$decision = $result['score'] >= $threshold ? 'notify' : 'skip';
 		$feedName = html_entity_decode($entry->feed()?->name() ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
 		$statement = $this->pdo->prepare(<<<'SQL'
@@ -1254,21 +1253,18 @@ private function decodeSetting(string $value): mixed {
 		return $statement->rowCount() === 1;
 	}
 
-	public function completeStoryAlert(int $storyId, bool $delivered): void {
-		if ($delivered) {
-			$statement = $this->pdo->prepare(<<<'SQL'
-				UPDATE `_ai_notifications_story_clusters`
-				SET last_alert_at = CURRENT_TIMESTAMP, alert_claimed_until = NULL
-				WHERE id = :id
-				SQL);
-		} else {
-			$statement = $this->pdo->prepare(<<<'SQL'
-				UPDATE `_ai_notifications_story_clusters`
-				SET alert_claimed_until = NULL
-				WHERE id = :id
-				SQL);
-		}
-		$statement->execute([':id' => $storyId]);
+	public function completeStoryAlert(int $storyId, bool $delivered, bool $clearClaim = true): void {
+		$statement = $this->pdo->prepare(<<<'SQL'
+			UPDATE `_ai_notifications_story_clusters`
+			SET last_alert_at = CASE WHEN :delivered THEN CURRENT_TIMESTAMP ELSE last_alert_at END,
+				alert_claimed_until = CASE WHEN :clear_claim THEN NULL ELSE alert_claimed_until END
+			WHERE id = :id
+			SQL);
+		$statement->execute([
+			':id' => $storyId,
+			':delivered' => $delivered ? '1' : '0',
+			':clear_claim' => $clearClaim ? '1' : '0',
+		]);
 	}
 
 	public function markResultNotified(int $feedId, string $guid): void {
@@ -1332,7 +1328,7 @@ private function decodeSetting(string $value): mixed {
 				ON r.feed_id = f.feed_id AND r.guid = f.guid
 			WHERE f.feedback IN ('good', 'bad')
 				AND f.score_at_feedback IS NOT NULL
-				AND f.decision_at_feedback IN ('notify', 'skip')
+				AND f.decision_at_feedback IN ('notify', 'skip', 'always_notify')
 				{$ageFilter}
 			ORDER BY f.created_at DESC
 			LIMIT {$limit}
@@ -1428,7 +1424,7 @@ private function decodeSetting(string $value): mixed {
 			? (int)$snapshot['score']
 			: null;
 		$decisionAtFeedback = is_array($snapshot) &&
-			in_array($snapshot['decision'] ?? null, ['notify', 'skip'], true)
+			in_array($snapshot['decision'] ?? null, ['notify', 'skip', 'always_notify'], true)
 				? (string)$snapshot['decision']
 				: null;
 

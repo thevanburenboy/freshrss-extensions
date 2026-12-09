@@ -167,6 +167,7 @@ $defaultHints = array_diff_key($defaults, [
 				with no feeds or categories selected.
 			</em></small>
 			<p class="help">Select a category to apply the rule to all its feeds. Individual feed choices can override their category. New feeds inherit their category's rule.</p>
+			<p class="help">Always notify sends successfully classified articles from processed feeds regardless of score or repeat coverage. AutoRead, read and duplicate URL settings still apply. The option starts off for every feed.</p>
 		</div>
 	</div>
 	<input type="hidden" name="feed_selection_json" id="feed_selection_json" value="<?= $escape(is_string($selectionJson) ? $selectionJson : '{"categories":{},"feeds":{}}') ?>" />
@@ -203,7 +204,8 @@ $defaultHints = array_diff_key($defaults, [
 				</summary>
 				<div style="padding: .5em 0 .2em 1.8em;">
 					<?php foreach ($group['feeds'] as $feedItem): ?>
-						<label style="display:block; margin:.3em 0;">
+						<div style="display:flex; align-items:baseline; flex-wrap:wrap; gap:.25em 1em; margin:.3em 0;">
+							<label>
 							<input type="checkbox" class="ai-feed-checkbox" data-feed-id="<?= (int)$feedItem['id'] ?>" data-category-id="<?= (int)$group['id'] ?>" <?= $this->isFeedSelectedForDisplay($feedItem['id'], $group['id']) ? 'checked' : '' ?> />
 							<?= $escape($feedItem['name']) ?>
 							<?php if ($readHistory !== null): ?>
@@ -231,6 +233,14 @@ $defaultHints = array_diff_key($defaults, [
 								<small> · <?= $escape($feedReadLabel) ?></small>
 							<?php endif; ?>
 						</label>
+						<label>
+							<input type="checkbox" class="ai-always-notify-checkbox"
+								data-feed-id="<?= (int)$feedItem['id'] ?>"
+								aria-label="Always notify for <?= $escape($feedItem['name']) ?>"
+								<?= !empty($rules['always_notify'][$feedItem['id']]) ? 'checked' : '' ?> />
+							Always notify
+						</label>
+					</div>
 					<?php endforeach; ?>
 				</div>
 			</details>
@@ -243,7 +253,7 @@ $defaultHints = array_diff_key($defaults, [
 		<label class="group-name" for="threshold">Minimum relevance score</label>
 		<div class="group-controls">
 			<input type="number" name="threshold" id="threshold" min="0" max="10" value="<?= $this->getSettingInt('threshold') ?? 8 ?>" />
-			<p class="help">Articles at or above this score receive the AI: Notify tag and are sent to each enabled notification service, subject to the AutoRead and Duplicate settings.</p>
+			<p class="help">Articles qualify at or above this score. The per-feed Always notify option also qualifies articles for delivery.</p>
 		</div>
 	</div>
 
@@ -253,7 +263,7 @@ $defaultHints = array_diff_key($defaults, [
 		<label class="group-name" for="ntfy_enabled">Send qualifying articles to ntfy</label>
 		<div class="group-controls">
 			<input type="checkbox" name="ntfy_enabled" id="ntfy_enabled" value="1" <?= ($this->getSettingBool('ntfy_enabled') ?? false) ? 'checked' : '' ?> />
-			<p class="help">Sends an ntfy message after an article reaches the relevance threshold above and is not subject to the AutoRead and Duplicate settings. Notifications are off until enabled here.</p>
+			<p class="help">Sends an ntfy message for articles that qualify by score or feed rule, subject to the delivery settings below.</p>
 		</div>
 	</div>
 	<div class="form-group">
@@ -356,7 +366,7 @@ $defaultHints = array_diff_key($defaults, [
 			<label class="group-name" for="webhook_enabled">Send qualifying articles to a Webhook</label>
 			<div class="group-controls">
 				<input type="checkbox" name="webhook_enabled" id="webhook_enabled" value="1" <?= ($this->getSettingBool('webhook_enabled') ?? false) ? 'checked' : '' ?> />
-				<p class="help">Sends one JSON POST after an article reaches the relevance threshold and is not subject to the AutoRead and Duplicate settings. Webhook and ntfy can be enabled independently.</p>
+				<p class="help">Sends a JSON POST for articles that qualify by score or feed rule, subject to the delivery settings below. Webhook and ntfy can be enabled independently.</p>
 			</div>
 		</div>
 		<div class="form-group">
@@ -603,7 +613,7 @@ $defaultHints = array_diff_key($defaults, [
 			<div class="group-controls">
 				<input type="checkbox" name="enable_tags" id="enable_tags" value="1"
 					<?= ($this->getSettingBool('enable_tags') ?? true) ? 'checked' : '' ?> />
-				<p class="help">Adds AI subject tags and the “AI: Notify” tag above the score threshold.</p>
+				<p class="help">Adds AI subject tags and the “AI: Notify” tag to articles that qualify by score or feed rule.</p>
 			</div>
 		</div>
 	</details>
@@ -679,7 +689,6 @@ $defaultHints = array_diff_key($defaults, [
 	<?php else: ?>
 		<?php foreach ($recentResults as $item): ?>
 			<?php
-			$currentThreshold = $this->getSettingInt('threshold') ?? 8;
 			$isDuplicate = (int)($item['is_duplicate'] ?? 0) === 1;
 			$duplicateStatus = $isDuplicate
 				? (($this->getSettingBool('suppress_duplicate_notifications') ?? true)
@@ -695,7 +704,12 @@ $defaultHints = array_diff_key($defaults, [
 			$wasNotified = (int)($item['was_notified'] ?? 0) === 1;
 			$coverageType = (string)($item['coverage_type'] ?? 'new_story');
 			$storyLabel = (string)($item['story_label'] ?? '');
-			$isAboveThreshold = (int)$item['score'] >= $currentThreshold;
+			$decision = (string)($item['decision'] ?? 'skip');
+			$decisionLabel = match ($decision) {
+				'always_notify' => 'Always notify feed',
+				'notify' => 'Qualified by score',
+				default => 'Below threshold',
+			};
 			$feedback = is_string($item['feedback'] ?? null) ? $item['feedback'] : '';
 			$feedbackLabel = match ($feedback) {
 				'good' => 'Good',
@@ -715,7 +729,7 @@ $defaultHints = array_diff_key($defaults, [
 						(base <?= $baseScore ?><?= $trendBonus > 0
 							? sprintf(' + trend %d from %d/%d publishers', $trendBonus, $trendSources, $trendPool)
 							: '' ?>)
-						· <?= $isAboveThreshold ? 'Above threshold' : 'Below threshold' ?>
+						· <?= $escape($decisionLabel) ?>
 						· <?= $wasNotified ? 'Delivered' : ($suppressionReason !== ''
 							? 'Suppressed: ' . $suppressionReason
 							: 'No successful delivery recorded') ?>
@@ -741,7 +755,7 @@ $defaultHints = array_diff_key($defaults, [
 					<input type="hidden" name="feedback_feed_id" value="<?= (int)$item['feed_id'] ?>" />
 					<input type="hidden" name="feedback_guid" value="<?= $escape((string)$item['guid']) ?>" />
 					<input type="hidden" name="feedback_entry_id" value="<?= $escape((string)($item['entry_id'] ?? '')) ?>" />
-					<?php if ($isAboveThreshold): ?>
+					<?php if ($wasNotified): ?>
 						<button type="submit" class="btn" name="feedback_value" value="good">Good notification</button>
 						<button type="submit" class="btn" name="feedback_value" value="bad">Shouldn't have notified</button>
 					<?php else: ?>

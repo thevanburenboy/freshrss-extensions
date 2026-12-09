@@ -13,11 +13,16 @@
 		} catch (error) {
 			rules = { categories: {}, feeds: {} };
 		}
-		rules.categories = rules.categories || {};
-		rules.feeds = rules.feeds || {};
+		rules.categories = { ...rules.categories };
+		rules.feeds = { ...rules.feeds };
+		rules.always_notify = { ...rules.always_notify };
 
 		const categoryBoxes = Array.from(root.querySelectorAll('.ai-category-checkbox'));
 		const feedBoxes = Array.from(root.querySelectorAll('.ai-feed-checkbox'));
+		const alwaysNotifyBoxes = new Map(Array.from(
+			root.querySelectorAll('.ai-always-notify-checkbox'),
+			(box) => [String(box.dataset.feedId), box]
+		));
 
 		function selectedFor(feedBox) {
 			const feedId = String(feedBox.dataset.feedId);
@@ -42,7 +47,15 @@
 				const count = categoryBox.closest('summary')?.querySelector('.help');
 				if (count) count.textContent = selectedCount + '/' + children.length + ' selected';
 			}
-			children.forEach((box) => { box.checked = selectedFor(box); });
+			const includeMode = form.querySelector('[name="feed_selection_mode"]:checked')?.value === 'include';
+			children.forEach((box) => {
+				box.checked = selectedFor(box);
+				const alwaysNotifyBox = alwaysNotifyBoxes.get(String(box.dataset.feedId));
+				if (alwaysNotifyBox) {
+					const processed = includeMode ? box.checked : !box.checked;
+					alwaysNotifyBox.disabled = !processed;
+				}
+			});
 		}
 
 		categoryBoxes.forEach((box) => {
@@ -77,6 +90,22 @@
 			});
 		});
 
+		for (const [feedId, box] of alwaysNotifyBoxes) {
+			box.addEventListener('change', () => {
+				if (box.checked) {
+					rules.always_notify[feedId] = true;
+				} else {
+					delete rules.always_notify[feedId];
+				}
+				syncJson();
+			});
+		}
+
+		form.querySelectorAll('[name="feed_selection_mode"]').forEach((radio) => {
+			radio.addEventListener('change', () => {
+				categoryBoxes.forEach((box) => updateCategory(box.dataset.categoryId));
+			});
+		});
 		form.addEventListener('submit', syncJson);
 		syncJson();
 	}

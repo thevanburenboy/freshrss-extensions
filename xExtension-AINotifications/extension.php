@@ -632,7 +632,7 @@ final class AINotificationsExtension extends Minz_Extension {
 			'max_queue_size' => self::DEFAULT_MAX_QUEUE_SIZE,
 			'enable_tags' => true,
 			'feed_selection_mode' => 'exclude',
-			'feed_selection' => '{"categories":{},"feeds":{}}',
+			'feed_selection' => '{"categories":{},"feeds":{},"always_notify":{}}',
 			'ntfy_enabled' => false,
 			'ntfy_server_url' => self::DEFAULT_NTFY_SERVER_URL,
 			'ntfy_ignore_updated' => false,
@@ -735,26 +735,31 @@ final class AINotificationsExtension extends Minz_Extension {
 		return $groups;
 	}
 
-	/** @return array{categories:array<string,bool>,feeds:array<string,bool>} */
+	/** @return array{categories:array<int,bool>,feeds:array<int,bool>,always_notify:array<int,bool>} */
 	public function getFeedSelectionRules(): array {
 		$raw = $this->getSettingString('feed_selection') ?? '';
 		$decoded = json_decode($raw, true);
 		return $this->sanitizeFeedSelection(is_array($decoded) ? $decoded : []);
 	}
 
-	/** @param array<string,mixed> $selection
-	 *  @return array{categories:array<string,bool>,feeds:array<string,bool>}
+	/**
+	 * @param array<string,mixed> $selection
+	 * @return array{categories:array<int,bool>,feeds:array<int,bool>,always_notify:array<int,bool>}
 	 */
 	private function sanitizeFeedSelection(array $selection): array {
-		$clean = ['categories' => [], 'feeds' => []];
-		foreach (['categories', 'feeds'] as $kind) {
+		$clean = ['categories' => [], 'feeds' => [], 'always_notify' => []];
+
+		foreach (['categories', 'feeds', 'always_notify'] as $kind) {
 			$values = is_array($selection[$kind] ?? null) ? $selection[$kind] : [];
 			foreach ($values as $id => $selected) {
-				if (ctype_digit((string)$id) && (int)$id > 0) {
-					$clean[$kind][(string)(int)$id] = (bool)$selected;
+				if (ctype_digit((string)$id) && (int)$id > 0 &&
+					($kind !== 'always_notify' || $selected === true)
+				) {
+					$clean[$kind][(int)$id] = (bool)$selected;
 				}
 			}
 		}
+
 		return $clean;
 	}
 
@@ -1215,6 +1220,7 @@ final class AINotificationsExtension extends Minz_Extension {
 				}
 				self::$jobsClaimedThisRequest += count($jobs);
 				$readHistory = $this->getReadHistorySnapshot();
+				$alwaysNotifyFeeds = $this->getFeedSelectionRules()['always_notify'];
 
 				foreach ($jobs as $jobIndex => $job) {
 					try {
@@ -1380,23 +1386,27 @@ final class AINotificationsExtension extends Minz_Extension {
 						}
 
 						$threshold = $this->getSettingInt('threshold') ?? 8;
-						$aboveThreshold = $result['score'] >= $threshold;
-						$isUpdate = (int)($job['is_update'] ?? 0) === 1;
+						$alwaysNotify = $alwaysNotifyFeeds[$feedId] ?? false;
+						$decision = match (true) {
+							$alwaysNotify => 'always_notify',
+							$result['score'] >= $threshold => 'notify',
+							default => 'skip',
+						};
+						$qualifiesForNotification = $decision !== 'skip';
 
-						$urlSuppressed = $isDuplicate &&
-							($this->getSettingBool('suppress_duplicate_notifications') ?? true);
-
-						$semanticSuppressed =
-							$repetitionFilterEnabled &&
+						$urlSuppressed = $suppressDuplicateNotifications;
+						$filterableRepeat = !$alwaysNotify &&
 							!$isUpdate &&
-							$result['coverage_type'] === 'repeat' &&
+							$result['coverage_type'] === 'repeat';
+						$semanticSuppressed = $repetitionFilterEnabled &&
+							$filterableRepeat &&
 							$db->hasRecentStoryAlert($storyId, $storyLookbackHours);
 
 						$suppressionReason = $urlSuppressed
 							? 'duplicate_url'
 							: ($semanticSuppressed ? 'repetitive_story' : '');
 
-						$this->applyClassification($entry, $result);
+						$this->applyClassification($entry, $result, $qualifiesForNotification);
 						$entryValues = $entry->toArray();
 
 						// Preserve user changes made while the classifier was running.
@@ -1409,11 +1419,10 @@ final class AINotificationsExtension extends Minz_Extension {
 							continue;
 						}
 
-						$threshold = $this->getSettingInt('threshold') ?? 8;
 						$db->saveResult(
 							$entry,
 							$result,
-							$threshold,
+							$decision,
 							$isDuplicate,
 							$storyId,
 							$trendEligible,
@@ -1436,11 +1445,11 @@ final class AINotificationsExtension extends Minz_Extension {
 
 						$ntfyHandlesArticle = ($this->getSettingBool('ntfy_enabled') ?? false) &&
 							(!$isUpdate || !$ntfyIgnoresUpdates);
-						$sendNtfy = $ntfyHandlesArticle && $aboveThreshold;
-						$deleteNtfy = $ntfyHandlesArticle && $isUpdate && !$aboveThreshold &&
-							$previousDecision === 'notify';
+						$sendNtfy = $ntfyHandlesArticle && $qualifiesForNotification;
+						$deleteNtfy = $ntfyHandlesArticle && $isUpdate && !$qualifiesForNotification &&
+							in_array($previousDecision, ['notify', 'always_notify'], true);
 						$sendWebhook = ($this->getSettingBool('webhook_enabled') ?? false) &&
-							($isUpdate ? !$webhookIgnoresUpdates : $aboveThreshold);
+							($isUpdate ? !$webhookIgnoresUpdates : $qualifiesForNotification);
 
 						$readSuppressionReason = null;
 						if (!$urlSuppressed && !$semanticSuppressed && ($sendNtfy || $sendWebhook)) {
@@ -1452,9 +1461,8 @@ final class AINotificationsExtension extends Minz_Extension {
 							!$urlSuppressed &&
 							!$semanticSuppressed &&
 							$readSuppressionReason === null &&
-							!$isUpdate &&
-							$aboveThreshold &&
-							$result['coverage_type'] === 'repeat'
+							$qualifiesForNotification &&
+							$filterableRepeat
 						) {
 							$storyAlertClaimed = $db->claimStoryAlert($storyId, $storyLookbackHours);
 							if (!$storyAlertClaimed) {
@@ -1487,15 +1495,16 @@ final class AINotificationsExtension extends Minz_Extension {
 									$entry,
 									$result,
 									$threshold,
+									$decision,
 									$isUpdate
 								);
 							}
 						}
 
-						$alertDelivered = $aboveThreshold && ($ntfyDelivered || $webhookDelivered);
+						$alertDelivered = $qualifiesForNotification && ($ntfyDelivered || $webhookDelivered);
 						if ($alertDelivered) {
 							$db->markResultNotified($feedId, (string)$job['guid']);
-							$db->completeStoryAlert($storyId, true);
+							$db->completeStoryAlert($storyId, true, clearClaim: !$alwaysNotify);
 						} elseif ($storyAlertClaimed) {
 							$db->completeStoryAlert($storyId, false);
 						}
@@ -1577,7 +1586,11 @@ final class AINotificationsExtension extends Minz_Extension {
 	}
 
 	/** @param array{score:int,topics:list<string>,reason:string,interest_matches:list<string>,provider:string,model:string} $result */
-	private function applyClassification(FreshRSS_Entry $entry, array $result): void {
+	private function applyClassification(
+		FreshRSS_Entry $entry,
+		array $result,
+		bool $qualifiesForNotification
+	): void {
 		$entry->_attribute($this->getEntrypoint(), [
 			'score' => $result['score'], 'topics' => $result['topics'],
 			'reason' => $result['reason'], 'classified_at' => date(DATE_ATOM),
@@ -1595,8 +1608,7 @@ final class AINotificationsExtension extends Minz_Extension {
 				$tags[] = htmlspecialchars(self::TAG_PREFIX . $topic, ENT_COMPAT, 'UTF-8');
 			}
 		}
-		$threshold = $this->getSettingInt('threshold') ?? 8;
-		if ($result['score'] >= $threshold) {
+		if ($qualifiesForNotification) {
 			$tags[] = self::TAG_PREFIX . 'Notify';
 		}
 		$entry->_tags(array_values(array_unique($tags)));

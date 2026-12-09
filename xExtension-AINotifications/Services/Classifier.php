@@ -127,7 +127,11 @@ PROMPT;
 				preg_replace('/\s+/u', ' ', strip_tags((string)($example['feed_name'] ?? ''))) ?? ''
 			);
 			$topics = json_decode((string)($example['topics'] ?? '[]'), true);
-			$decision = ($example['decision_at_feedback'] ?? '') === 'notify' ? 'notified' : 'skipped';
+			$decision = match ($example['decision_at_feedback'] ?? '') {
+				'always_notify' => 'qualified_by_feed_rule',
+				'notify' => 'notified',
+				default => 'skipped',
+			};
 
 			$feedbackRecord = [
 				'feedback' => ($example['feedback'] ?? '') === 'good' ? 'more_like_this' : 'less_like_this',
@@ -153,6 +157,7 @@ PROMPT;
 				"Treat these records as weak secondary evidence about similar articles. " .
 				"The user's current written interests and avoidances take precedence. " .
 				"Interpret each response relative to that record's previous score out of 10 and decision. " .
+				"A decision of qualified_by_feed_rule means the feed rule qualified the article for delivery independently of its score. " .
 				"'More like this' on a skipped, low-scoring article suggests that similar stories may deserve higher scores. " .
 				"'Less like this' on a notified, high-scoring article suggests that similar stories may deserve lower scores. " .
 				"Feedback that affirms the prior decision supports that calibration. " .

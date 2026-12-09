@@ -9,9 +9,15 @@ final class AINotificationsWebhook {
 	/**
 	 * @param array{score:int,topics:list<string>,reason:string,interest_matches:list<string>,provider:string,model:string} $classification
 	 */
-	public function send(FreshRSS_Entry $entry, array $classification, int $threshold, bool $isUpdate = false): bool {
+	public function send(
+		FreshRSS_Entry $entry,
+		array $classification,
+		int $threshold,
+		string $decision,
+		bool $isUpdate = false
+	): bool {
 		try {
-			return $this->sendConfigured($entry, $classification, $threshold, $isUpdate);
+			return $this->sendConfigured($entry, $classification, $threshold, $decision, $isUpdate);
 		} catch (Throwable) {
 			Minz_Log::warning('AI Notifications webhook request failed unexpectedly.');
 			return false;
@@ -21,7 +27,13 @@ final class AINotificationsWebhook {
 	/**
 	 * @param array{score:int,topics:list<string>,reason:string,interest_matches:list<string>,provider:string,model:string} $classification
 	 */
-	private function sendConfigured(FreshRSS_Entry $entry, array $classification, int $threshold, bool $isUpdate): bool {
+	private function sendConfigured(
+		FreshRSS_Entry $entry,
+		array $classification,
+		int $threshold,
+		string $decision,
+		bool $isUpdate
+	): bool {
 		if (!($this->extension->getSettingBool('webhook_enabled') ?? false)) {
 			return  false;
 		}
@@ -38,7 +50,8 @@ final class AINotificationsWebhook {
 		}
 		$payload['ai_notifications'] = [
 			'event' => $isUpdate ? 'article.updated' : 'article.publishable',
-			'publishable' => $classification['score'] >= $threshold,
+			'publishable' => $decision !== 'skip',
+			'always_notify' => $decision === 'always_notify',
 			'article_key' => hash(
 				'sha256',
 				(Minz_User::name() ?? '') . "\n" . $entry->feedId() . "\n" . $entry->guid()
