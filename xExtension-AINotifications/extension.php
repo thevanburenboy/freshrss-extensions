@@ -880,6 +880,7 @@ final class AINotificationsExtension extends Minz_Extension {
 				array_values($feeds),
 				$now - $lookbackDays * 86400,
 				$now - 48 * 3600,
+				$this->maxArticleAgeSeconds(),
 			);
 			foreach ($rows as $row) {
 				$scopeKey = $row['category_id'] === null ? 'all' : (int)$row['category_id'];
@@ -1020,17 +1021,14 @@ final class AINotificationsExtension extends Minz_Extension {
 
 		return $bonus;
 	}
-	private function isArticleRecentEnough(FreshRSS_Entry $entry): bool {
-		$maxAgeHours = max(
-			1,
-			min(
-				8760,
-				$this->getSettingInt('max_article_age_hours') ?? self::DEFAULT_MAX_ARTICLE_AGE_HOURS
-			)
-		);
 
-		$cutoff = time() - ($maxAgeHours * 3600);
-		return $entry->date(true) > $cutoff;
+	private function maxArticleAgeSeconds(): int {
+		$maxAgeHours = $this->getSettingInt('max_article_age_hours') ?? self::DEFAULT_MAX_ARTICLE_AGE_HOURS;
+		return max(1, min(8760, $maxAgeHours)) * 3600;
+	}
+
+	private function isArticleRecentEnough(FreshRSS_Entry $entry): bool {
+		return $entry->date(true) > time() - $this->maxArticleAgeSeconds();
 	}
 
 	private function shouldIgnoreAutoRead(FreshRSS_Entry $entry): bool {
@@ -1159,14 +1157,7 @@ final class AINotificationsExtension extends Minz_Extension {
 			$db = new AINotificationsDatabase();
 			$storyLookbackHours = $this->storyLookbackHours();
 			$db->cleanupStoryClusters($storyLookbackHours * 2);
-			$maxAgeHours = max(
-				1,
-				min(
-					8760,
-					$this->getSettingInt('max_article_age_hours') ?? self::DEFAULT_MAX_ARTICLE_AGE_HOURS
-				)
-			);
-			$db->expireAgedJobs(time() - ($maxAgeHours * 3600));
+			$db->expireAgedJobs(time() - $this->maxArticleAgeSeconds());
 
 			$maxQueueSize = max(
 				1,

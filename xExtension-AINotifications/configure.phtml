@@ -527,7 +527,7 @@ $defaultHints = array_diff_key($defaults, [
 			<div class="group-controls">
 				<input type="checkbox" name="read_history_enabled" id="read_history_enabled" value="1"
 					<?= ($this->getSettingBool('read_history_enabled') ?? false) ? 'checked' : '' ?> />
-				<p class="help">Starts tracking new articles after you enable it. Articles marked read on arrival are excluded, and other tracked articles enter the sample after 48 hours. When there is enough history, the configured AI provider receives aggregate counts as a weak scoring signal.</p>
+				<p class="help">Starts tracking new articles after you enable it. Articles enter the sample after 48 hours if they arrived unread and were younger than the Maximum article age when first tracked. When enough history is available, the configured AI provider receives aggregate counts as a weak scoring signal.</p>
 			</div>
 		</div>
 

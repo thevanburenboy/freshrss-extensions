@@ -620,7 +620,7 @@ private function decodeSetting(string $value): mixed {
 	 * @param list<array{feed_id:int,category_id:int,source_key:string,website_host:?string}> $feeds
 	 * @return list<array<string,mixed>>
 	 */
-	public function readHistoryCounts(array $feeds, int $oldest, int $newest): array {
+	public function readHistoryCounts(array $feeds, int $oldest, int $newest, int $maxAgeSeconds): array {
 		if ($feeds === []) {
 			return [];
 		}
@@ -636,6 +636,7 @@ private function decodeSetting(string $value): mixed {
 				JOIN `_ai_notifications_read_history` h ON h.feed_id = f.feed_id
 				JOIN `_entry` e ON e.id_feed = h.feed_id AND e.guid = h.guid
 				WHERE h.auto_read_at_import = 0
+				AND e.date > h.first_seen_at - CAST(:max_age_seconds AS bigint)
 					AND h.first_seen_at >= :oldest AND h.first_seen_at <= :newest
 			), unique_articles AS (
 				SELECT category_id, source_key, article_key, MAX(is_read) AS is_read
@@ -654,6 +655,7 @@ private function decodeSetting(string $value): mixed {
 			':feeds' => json_encode($feeds, JSON_THROW_ON_ERROR),
 			':oldest' => $oldest,
 			':newest' => $newest,
+			':max_age_seconds' => $maxAgeSeconds,
 		])) {
 			throw new RuntimeException('Could not calculate read-history counts.');
 		}
