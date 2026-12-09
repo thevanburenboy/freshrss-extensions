@@ -137,7 +137,7 @@ $defaultHints = array_diff_key($defaults, [
 		<label class="group-name" for="avoid">What should the system generally avoid?</label>
 		<div class="group-controls">
 			<textarea name="avoid" id="avoid" class="w100" rows="4" placeholder="I am less interested in... Generic marketing, minor maintenance releases, repetitive coverage, etc."><?= $escape($this->getSettingString('avoid') ?? '') ?></textarea>
-			<p class="help">Optional natural-language negative preferences. These are separate from AI-generated article tags.</p>
+			<p class="help">Optional natural-language negative preferences.</p>
 		</div>
 	</div>
 
